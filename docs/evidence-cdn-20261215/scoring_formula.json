@@ -1,0 +1,256 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-15",
+  "title": "终局评价点口径：属性分 StatusToPoint + PT 折算(1.88) + 技能分 SkillToPoint",
+  "sources": {
+    "reference_formula": {
+      "repo": "UmaAiSharp",
+      "path": "src/UmaAiSharp.Pioneer/Scoring/ScoringCandidates.cs",
+      "version": "status-bands-skill-tags-v1",
+      "cross_check": "docs/race-route-evidence.md: 逐段对照 UmamusumeResponseAnalyzer Database.StatusToPoint(int)"
+    },
+    "cdn_master_tables": {
+      "skill_data": "id / grade_value / tag_id（技能评分定义；tag 101..104 脚质、201..204 距离）",
+      "single_mode_scenario_record": "scenario_id=11 记录阈值 20000..42000，量级核对与评价点一致",
+      "single_mode_rank": "298 行分数等级区间（0..999999），与终局评价点同尺度的辅助参考"
+    }
+  },
+  "status_point": {
+    "rates_0_1200": [
+      5,
+      8,
+      10,
+      13,
+      16,
+      18,
+      21,
+      24,
+      26,
+      28,
+      29,
+      30,
+      31,
+      33,
+      34,
+      35,
+      39,
+      41,
+      42,
+      43,
+      52,
+      55,
+      66,
+      68
+    ],
+    "segment_0_1200": "tenths=sum(min(remaining, 50 or 51 last)*rate[band]); point=tenths/10（status+1 计数）",
+    "segment_1201_2000": "tenths 起点 38418；每 10 点一段（band0=9, band79=11），费率 (7910+131*band)/100；point=tenths/10",
+    "segment_2000_plus": "delta=status-2000; bands=delta/25; rem=delta%25; 14280+(183*delta+25*bands*(bands-1)/2+bands*rem+1)/10",
+    "anchors": {
+      "0": 0,
+      "100": 66,
+      "500": 847,
+      "1000": 2635,
+      "1200": 3841,
+      "1201": 3849,
+      "1500": 6773,
+      "2000": 14280,
+      "2100": 16125,
+      "3000": 34530
+    }
+  },
+  "skill_point": {
+    "special_id_rules": {
+      "1000000..2000000": 0,
+      "100000..200000": "170*level",
+      "10000..100000": "120*level"
+    },
+    "aptitude_multiplier": {
+      "7-8": "11/10",
+      "5-6": "9/10",
+      "2-4": "8/10",
+      "1": "7/10"
+    },
+    "tags": "101..104 脚质取最高适性，201..204 距离取最高适性，两者相乘；最终四舍六入五成双",
+    "reference_tests": [
+      {
+        "id": 200001,
+        "grade": 125,
+        "tags": [
+          101
+        ],
+        "level": 1,
+        "apt": [
+          5,
+          7,
+          1,
+          1
+        ],
+        "score": 112
+      },
+      {
+        "id": 200001,
+        "grade": 125,
+        "tags": [
+          101,
+          102
+        ],
+        "level": 1,
+        "apt": [
+          5,
+          7,
+          1,
+          1
+        ],
+        "score": 138
+      },
+      {
+        "id": 200001,
+        "grade": 125,
+        "tags": [
+          101,
+          201
+        ],
+        "level": 1,
+        "apt": [
+          5,
+          7,
+          1,
+          1
+        ],
+        "score": 101
+      },
+      {
+        "id": 100001,
+        "grade": 125,
+        "tags": [
+          101
+        ],
+        "level": 6,
+        "apt": [
+          5,
+          7,
+          1,
+          1
+        ],
+        "score": 1020
+      },
+      {
+        "id": 10001,
+        "grade": 125,
+        "tags": [
+          101
+        ],
+        "level": 5,
+        "apt": [
+          5,
+          7,
+          1,
+          1
+        ],
+        "score": 600
+      }
+    ]
+  },
+  "cdn_link_skills": [
+    {
+      "id": 201611,
+      "name": "尻尾上がり",
+      "rarity": 1,
+      "grade_value": 217,
+      "tag_id": "302/401"
+    },
+    {
+      "id": 202452,
+      "name": "キレる脚",
+      "rarity": 1,
+      "grade_value": 217,
+      "tag_id": "103/303/401"
+    },
+    {
+      "id": 203112,
+      "name": "正面突破",
+      "rarity": 1,
+      "grade_value": 217,
+      "tag_id": "203/303/403"
+    },
+    {
+      "id": 202662,
+      "name": "込み上げる熱",
+      "rarity": 1,
+      "grade_value": 217,
+      "tag_id": "203/204/303/403"
+    },
+    {
+      "id": 203222,
+      "name": "アグレッシブ",
+      "rarity": 1,
+      "grade_value": 217,
+      "tag_id": "102/302/401"
+    },
+    {
+      "id": 200461,
+      "name": "アガッてきた！",
+      "rarity": 2,
+      "grade_value": 508,
+      "tag_id": "302/401"
+    }
+  ],
+  "model_boundaries": {
+    "skill_pt_not_scored": false,
+    "skill_score_current": "ending skill + purchased profitable skills",
+    "pt_conversion": "implemented (1.88)",
+    "support_cards_in_camp_and_island": true,
+    "trainee_growth_and_initial": true,
+    "rank_thresholds": "single_mode_rank 298 tiers; US=63400, US9=74400; reachable at caps + 9999 skill_pt + max hints (unit test)"
+  },
+  "pt_score": {
+    "formula": "total_pt = floor(skill_pt + 6.5 * total_hints); pt_score = (total_pt as f32 * 1.88 * pt_score_rate_factor) as i32",
+    "pt_score_rate": 1.88,
+    "hint_pt_rate": 6.5,
+    "pt_score_rate_factor": {
+      "normal": 1.0,
+      "qiezhe": 1.1,
+      "xiaoqie": 1.04
+    },
+    "sources": [
+      "umaai-matsuri/data/constants.json (pt_score_rate=1.88, hint_pt_rate=6.5)",
+      "umaai-next/crates/umasim/src/game/uma.rs::total_pt/score_parts",
+      "umaai-matsuri/docs/hint_formula.md (score_pt = 1.88*skill_pt + 12.22*total_hints)"
+    ]
+  },
+  "skill_acquisition": {
+    "pool": "trainee available_skill_set (disable_singlemode=0) ∪ 5 张代表卡 Hint 池 63 技能",
+    "rule": "greedy by score*cost ratio; buy iff score*100 > cost*188 and remaining skill_pt >= cost",
+    "ending_skills": {
+      "all_great": "210361 本能の懸け橋 Lv1",
+      "normal": "210362 あるがままに Lv3"
+    },
+    "cdn_tables": [
+      "skill_data(2255)",
+      "single_mode_skill_need_point(1212)",
+      "available_skill_set(276 sets / 1946 rows)"
+    ]
+  },
+  "trainee_data": {
+    "card_data": "278 rows talent_speed/stamina/pow/guts/wiz growth%",
+    "card_rarity_data": "859 rows, rarity 3/4/5 initial stats + proper_running_style_*/proper_distance_* aptitudes",
+    "default_trainee": {
+      "card_id": 100101,
+      "rarity": 5,
+      "growth": [
+        0,
+        20,
+        0,
+        0,
+        10
+      ],
+      "initial": [
+        102,
+        108,
+        120,
+        110,
+        110
+      ]
+    }
+  }
+}

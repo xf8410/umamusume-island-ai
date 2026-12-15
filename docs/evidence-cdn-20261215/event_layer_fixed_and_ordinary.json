@@ -1,0 +1,84 @@
+{
+  "source": "UmaAiSharp PioneerScenario.FixedEvents.cs / PioneerScenario.Progression.cs / DeclaredEventRewards.cs（捕获研究；非 CDN 静态表，服务器 get_choice_reward 下发）",
+  "turn_mapping": "island-ai 0 基索引 = 1 基回合号 - 1",
+  "fixed_turn_events": [
+    {
+      "turn_index": 24,
+      "arriving": true,
+      "reward": "技能Pt+20"
+    },
+    {
+      "turn_index": 39,
+      "arriving": true,
+      "reward": "力量+10"
+    },
+    {
+      "turn_index": 39,
+      "arriving": false,
+      "reward": "夏合宿结束：随机3项属性各+5（排除2项）"
+    },
+    {
+      "turn_index": 63,
+      "arriving": false,
+      "reward": "夏合宿结束：随机3项属性各+5（排除2项）"
+    },
+    {
+      "turn_index": 48,
+      "arriving": true,
+      "reward": "回体+30"
+    },
+    {
+      "turn_index": 48,
+      "arriving": false,
+      "reward": "新年抽奖(148权重)：27→速+10/回体30/干劲+2；45→速+5/回体20/干劲+1；60→回体20；16→干劲-1"
+    },
+    {
+      "turn_index": 50,
+      "arriving": true,
+      "reward": "未接入：需粉丝数<60000条件"
+    },
+    {
+      "turn_index": 71,
+      "arriving": true,
+      "reward": "未接入：需粉丝数<120000条件"
+    },
+    {
+      "turn_index": 54,
+      "arriving": true,
+      "reward": "未接入：需粉丝数<70000或理事长羁绊<60条件"
+    }
+  ],
+  "ordinary_story": {
+    "skip_turn_indices": [
+      0,
+      2,
+      24,
+      30,
+      "36..=39",
+      48,
+      50,
+      54,
+      "60..=63",
+      ">=71"
+    ],
+    "chance_support_story": "draw<35 (35%)",
+    "chance_trainee_story": "35..60 (25%)",
+    "support_rewards": {
+      "first": "全属性+4",
+      "second": "速8 耐6 力8 根6 智8 技能20",
+      "third": "全属性+8 技能+40"
+    },
+    "support_progress_caps": {
+      "first": 5,
+      "second": "second<first",
+      "third": "third<second"
+    },
+    "trainee_story": "7 选 1（未触发者等概率）；index0..4: 相邻两项择优 +20；index5: 技能+30；index6: 全属性+5 且 技能+30；总上限 7 次"
+  },
+  "boundary": [
+    "第51/72/55回合一类固定事件依赖粉丝数（Fans）与理事长羁绊，本仓不追踪粉丝数 → 未接入",
+    "第25回合的塔克好友附加段依赖外出解锁掩码 → 不重复结算",
+    "支援卡事件加成 type25/26 缩放=0（无卡面缩放数据）",
+    "事件随机数按「seed+turn」派生子流（CRN 配对，不消耗主 RNG）"
+  ]
+}

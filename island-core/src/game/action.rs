@@ -1,12 +1,16 @@
 //! 动作合法性：按阶段、持券、合宿期与目标赛义务生成合法动作集。
 
-use crate::game::{phase_for_turn, IslandGame};
+use crate::game::{phase_for_turn, race, IslandGame};
 use crate::types::{Action, GamePhase};
 use crate::IslandResult;
 
 /// 生成当前回合的合法动作列表。
 pub fn legal_actions(game: &IslandGame) -> IslandResult<Vec<Action>> {
     let phase = phase_for_turn(game.turn);
+    // 固定目标赛回合为强制比赛回合：只允许目标赛。
+    if race::has_target_race(game.turn) {
+        return Ok(vec![Action::TargetRace]);
+    }
     let mut out = Vec::with_capacity(16);
 
     match phase {
@@ -16,7 +20,6 @@ pub fn legal_actions(game: &IslandGame) -> IslandResult<Vec<Action>> {
                 out.push(Action::CampTrain(stat));
             }
             out.push(Action::Rest);
-            out.push(Action::TargetRace);
         }
         GamePhase::Regular => {
             // 常规期：5 项普通训练。
@@ -28,8 +31,9 @@ pub fn legal_actions(game: &IslandGame) -> IslandResult<Vec<Action>> {
                 out.push(Action::IslandTrain);
             }
             out.push(Action::Rest);
-            out.push(Action::TargetRace);
-            out.push(Action::OptionalRace);
+            if race::has_optional_race(game) {
+                out.push(Action::OptionalRace);
+            }
             // 塔克外出（编入且未完成 5 段）。
             if game.config.has_tucker() && game.tucker_outings < 5 && (8..=60).contains(&game.turn)
             {

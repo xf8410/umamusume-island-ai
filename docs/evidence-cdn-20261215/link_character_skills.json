@@ -1,0 +1,66 @@
+{
+  "grant_turn_index": 64,
+  "note": "第65回合(索引64)资深9月固定事件；当前模型仅塔克由config确定编入，其余PJ身份未追踪",
+  "links": [
+    {
+      "chara_id": 1021,
+      "角色中文": "玉藻十字",
+      "角色名CDN": "タマモクロス",
+      "skill_id": 201611,
+      "技能名CDN": "尻尾上がり",
+      "rarity": 1,
+      "group_id": 20161,
+      "scenario11_special": true
+    },
+    {
+      "chara_id": 1027,
+      "角色中文": "目白莱恩",
+      "角色名CDN": "メジロライアン",
+      "skill_id": 202452,
+      "技能名CDN": "キレる脚",
+      "rarity": 1,
+      "group_id": 20245,
+      "scenario11_special": true
+    },
+    {
+      "chara_id": 1031,
+      "角色中文": "艾尼斯风神",
+      "角色名CDN": "アイネスフウジン",
+      "skill_id": 203112,
+      "技能名CDN": "正面突破",
+      "rarity": 1,
+      "group_id": 20311,
+      "scenario11_special": true
+    },
+    {
+      "chara_id": 1040,
+      "角色中文": "黄金城市",
+      "角色名CDN": "ゴールドシチー",
+      "skill_id": 202662,
+      "技能名CDN": "込み上げる熱",
+      "rarity": 1,
+      "group_id": 20266,
+      "scenario11_special": true
+    },
+    {
+      "chara_id": 1069,
+      "角色中文": "樱花千代王",
+      "角色名CDN": "サクラチヨノオー",
+      "skill_id": 203222,
+      "技能名CDN": "アグレッシブ",
+      "rarity": 1,
+      "group_id": 20322,
+      "scenario11_special": true
+    },
+    {
+      "chara_id": 9049,
+      "角色中文": "塔克·布莱恩",
+      "角色名CDN": "タッカーブライン",
+      "skill_id": 200461,
+      "技能名CDN": "アガッてきた！",
+      "rarity": 2,
+      "group_id": 20046,
+      "scenario11_special": true
+    }
+  ]
+}

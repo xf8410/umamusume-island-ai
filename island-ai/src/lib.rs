@@ -9,9 +9,9 @@ use island_core::game::ticket::{
     at_risk_of_waste, in_clear_countdown, should_hold_for_maturity, should_use_ticket,
 };
 use island_core::game::IslandGame;
-use island_core::search::{DecisionPolicy, GreedyPolicy, RandomPolicy};
+use island_core::search::{DecisionPolicy, GreedyPolicy, RandomPolicy, ScorePolicy};
 use island_core::types::Action;
-use island_core::{data, IslandError, IslandResult};
+use island_core::{IslandError, IslandResult};
 use race::RacePolicy;
 use std::sync::OnceLock;
 
@@ -26,6 +26,8 @@ pub enum PolicyKind {
     Refined,
     /// 1-ply Race + CRN + D-ARC 搜索（Phase 2）。
     Race,
+    /// 终局分导向的即时收益贪心（按回合面板）。
+    Score,
 }
 
 impl PolicyKind {
@@ -36,6 +38,7 @@ impl PolicyKind {
             "greedy" | "" => Ok(Self::Greedy),
             "refined" => Ok(Self::Refined),
             "race" => Ok(Self::Race),
+            "score" => Ok(Self::Score),
             _ => Err(IslandError::NoLegalAction(0)),
         }
     }
@@ -50,6 +53,7 @@ impl PolicyKind {
                 static RACE: OnceLock<RacePolicy> = OnceLock::new();
                 RACE.get_or_init(RacePolicy::default)
             }
+            Self::Score => &ScorePolicy,
         }
     }
 
@@ -60,6 +64,7 @@ impl PolicyKind {
             Self::Greedy => "greedy",
             Self::Refined => "refined",
             Self::Race => "race",
+            Self::Score => "score",
         }
     }
 }
@@ -101,7 +106,7 @@ impl DecisionPolicy for RefinedPolicy {
 impl RefinedPolicy {
     /// 在给定候选（已排除岛训）上按贪心优先级选最优动作。
     fn greedy_excluding(&self, acts: &[Action], game: &IslandGame) -> IslandResult<Action> {
-        let caps = data::STAT_CAPS;
+        let caps = game.stat_limits;
         let mut weakest_first: Vec<usize> = (0..5).collect();
         weakest_first.sort_by(|&a, &b| {
             let ra = game.stats.values[a] as f64 / caps[a] as f64;

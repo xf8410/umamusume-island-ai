@@ -1,0 +1,115 @@
+{
+  "source": "UmaAiSharp 实包核验（PioneerScenario.HomeActions.cs::FriendOuting / TuckerEventSettlement.cs / ApplyFirstFriendTraining）",
+  "support": "30257 塔克 / 突破4 / 经验118185；scaling(type25/26)=0 时取基础值",
+  "outing_5_steps": [
+    {
+      "step": 0,
+      "n": 1,
+      "recovery": 20,
+      "max_vital": 4,
+      "stats": {
+        "stamina": 35
+      }
+    },
+    {
+      "step": 1,
+      "n": 2,
+      "recovery": 20,
+      "max_vital": 0,
+      "stats": {
+        "speed": 30
+      }
+    },
+    {
+      "step": 2,
+      "n": 3,
+      "recovery": 50,
+      "max_vital": 0,
+      "stats": {}
+    },
+    {
+      "step": 3,
+      "n": 4,
+      "recovery": 25,
+      "max_vital": 0,
+      "stats": {
+        "stamina": 15,
+        "guts": 15
+      }
+    },
+    {
+      "step": 4,
+      "n": 5,
+      "recovery": 30,
+      "max_vital": 0,
+      "stats": {
+        "power": 30
+      }
+    }
+  ],
+  "outing_common": {
+    "bond": 5,
+    "bond_aikyo_extra": 2,
+    "motivation": 1,
+    "skill_pt_if_turn_8_60": 3,
+    "devpt_if_turn_8_60": 80,
+    "temporary_affinity_step": [
+      20,
+      20,
+      30,
+      20,
+      120
+    ]
+  },
+  "first_meet": {
+    "max_vital": 4,
+    "bond": 10,
+    "stats": {
+      "speed": 5,
+      "stamina": 5,
+      "power": 5
+    },
+    "motivation": 1
+  },
+  "event_stories": {
+    "809049004": {
+      "choice": 1,
+      "recovery": 32,
+      "skill_pt": 13,
+      "max_vital": 0,
+      "step": "unlock"
+    },
+    "809049011": {
+      "choice": 0,
+      "recovery": 32,
+      "max_vital": 4,
+      "step": 1
+    },
+    "809049012": {
+      "choice": 0,
+      "recovery": 32,
+      "step": 2
+    },
+    "809049013": {
+      "choice": 1,
+      "recovery": 80,
+      "step": 3
+    },
+    "809049014": {
+      "choice": 0,
+      "recovery": 40,
+      "step": 4
+    },
+    "809049015": {
+      "choice": 0,
+      "recovery": 48,
+      "step": 5
+    },
+    "809049021": {
+      "choice": 0,
+      "recovery": 24,
+      "step": 0
+    }
+  },
+  "boundary": "重复事件触发概率与耐力奖励值来自实包校准统计 TurnCalibration.TuckerRepeat，未随仓库发布，本地不可得；仅 +20 得意率奖励分量确定，未接线概率触发。"
+}

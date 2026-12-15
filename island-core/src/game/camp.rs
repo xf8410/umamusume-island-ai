@@ -13,49 +13,157 @@ use crate::{IslandError, IslandResult, NUM_STATS};
 pub fn camp_train_gain(
     facilities: &[crate::types::Facility; 6],
     kind: FacilityKind,
-    flash_count: u8,
-    house_flash_bps: u32,
 ) -> IslandResult<(Stats, i32)> {
-    let (base_unbuilt, base_built, vital_delta) = data::camp_base(kind)?;
+    let empty_cards = [crate::types::SupportCard {
+        kind: crate::types::CardKind::Speed,
+        card_id: 0,
+        friendship: 0,
+        aikyo: false,
+    }; crate::NUM_CARDS];
+    camp_train_gain_with_cards(facilities, kind, 3, &[0; 5], &empty_cards, 0)
+}
+
+/// 岛合宿训练结算（含支援卡词条、育成马成长率、干劲与人数）。
+///
+/// 下层：基础值 + 已建设施静态加成 + 卡面五维/SP 加成，按
+/// `basis × growth × friendship × training → ×heads → ×flash → ×motivation`
+/// 量化（D6×3 + R5，对齐普通训练与 UmaAiSharp `TrainingNumericKernel`），封顶 100；
+/// 上层为当前训练设施的岛合宿效果% × 下层（封顶 100），总收益 = 下层 + 上层。
+#[allow(clippy::too_many_arguments)]
+pub fn camp_train_gain_with_cards(
+    facilities: &[crate::types::Facility; 6],
+    kind: FacilityKind,
+    motivation: i32,
+    growth: &[i32; 5],
+    cards: &[crate::types::SupportCard; crate::NUM_CARDS],
+    guests: i32,
+) -> IslandResult<(Stats, i32)> {
+    let stat = kind.index();
+    let mut mask = 0u8;
+    for (ci, card) in cards.iter().enumerate() {
+        if crate::data::card_stat_index_for(card) == Some(stat) || card.is_tucker() {
+            mask |= 1u8 << ci;
+        }
+    }
+    camp_train_gain_for_mask(facilities, kind, motivation, growth, cards, mask, guests)
+}
+
+/// 岛合宿训练结算（按本回合发牌面板本槽出现卡掩码 `card_mask` 与 PJ 数 `guests`）。
+///
+/// 下层：基础值 + 已建设施静态加成 + 本槽支援卡平值，按
+/// `basis × growth × friendship × training → ×heads → ×flash → ×motivation`
+/// 量化（D6×3 + R5，对齐普通训练与 UmaAiSharp `TrainingNumericKernel`），封顶 100；
+/// 上层为当前训练设施的岛合宿效果% × 下层（封顶 100），总收益 = 下层 + 上层。
+#[allow(clippy::too_many_arguments)]
+pub fn camp_train_gain_for_mask(
+    facilities: &[crate::types::Facility; 6],
+    kind: FacilityKind,
+    motivation: i32,
+    growth: &[i32; 5],
+    cards: &[crate::types::SupportCard; crate::NUM_CARDS],
+    card_mask: u8,
+    guests: i32,
+) -> IslandResult<(Stats, i32)> {
+    let stat = kind.index();
+    let mods = crate::game::train::card_training_mods_for_mask(cards, stat, card_mask);
+    camp_train_gain_for_mask_with_mods(facilities, kind, motivation, growth, &mods, guests)
+}
+
+/// 同 [`camp_train_gain_for_mask`]，但复用调用方已汇总的参与卡词条。
+#[allow(clippy::too_many_arguments)]
+pub fn camp_train_gain_for_mask_with_mods(
+    facilities: &[crate::types::Facility; 6],
+    kind: FacilityKind,
+    motivation: i32,
+    growth: &[i32; 5],
+    mods: &crate::game::train::CardTrainingMods,
+    guests: i32,
+) -> IslandResult<(Stats, i32)> {
+    let (base_unbuilt, base_built, vital_base) = data::camp_base(kind)?;
     let built = facilities[kind.index()].level >= 1;
     let base = if built { base_built } else { base_unbuilt };
 
-    // 下层：基础值 + 静态设施加成（叠加到基础值 > 0 的属性/SP）。
-    let mut lower = [0i32; 6];
-    for (stat, &v) in base.iter().enumerate() {
+    // 下层基础值：基础表 + 全部已建设施静态加成（仅叠加到基础值 > 0 的项）。
+    let mut bases = [0i32; 6];
+    for (i, &v) in base.iter().enumerate() {
         if v <= 0 {
             continue;
         }
         let mut amount = v;
-        // 机制 §5.3：全部已建设施的「岛训/岛合宿属性与 SP 加成」叠加到
-        // 该训练基础值 > 0 的属性及 SP 上（不是只有当前训练对应的设施）。
         for (idx, f) in facilities.iter().enumerate() {
             if f.level == 0 {
                 continue;
             }
             let fk = FacilityKind::from_index(idx)?;
             if fk == FacilityKind::SeaHouse {
-                // 海之家只提供固定 SP 加成。
-                if stat == 5 {
+                if i == 5 {
                     amount += data::sea_house_effect(f.level)?.sp;
                 }
                 continue;
             }
             let eff = data::facility_effect(f.level, f.route)?;
-            if stat == 5 {
+            if i == 5 {
                 amount += eff.sp;
-            } else if fk.stat_index() == Some(stat) {
+            } else if fk.stat_index() == Some(i) {
                 amount += eff.main_attr;
-            } else if data::sub_stat_index(fk) == Some(stat) {
+            } else if data::sub_stat_index(fk) == Some(i) {
                 amount += eff.sub_attr;
             }
         }
-        // 下层：额外乘算海之家「本槽闪彩人数 × 5%」（仅在已建海之家时生效）。
-        let scaled = amount as i64 * i64::from(house_flash_bps) / i64::from(BPS_ONE);
-        lower[stat] = (scaled as i32).min(100);
+        if i < 5 {
+            amount += mods.stat_bonus[i];
+        } else {
+            amount += mods.skill_pt_bonus;
+        }
+        bases[i] = amount;
     }
 
-    // 上层：该设施岛合宿训练效果（速与其他四项分别取档）× 下层，封顶 100。
+    let training_pct = mods.training_bonus_pct
+        + if mods.friendship_eligible {
+            mods.friendship_training_training_pct
+        } else {
+            0
+        };
+    let motivation_pct = mods.motivation_bonus_pct
+        + if mods.friendship_eligible {
+            mods.friendship_training_motivation_pct
+        } else {
+            0
+        };
+    let friendship = mods.friendship_num as f64 / mods.friendship_den as f64;
+    let training = f64::from(100 + training_pct) / 100.0;
+    let heads = f64::from(100 + 5 * (guests + mods.supporters)) / 100.0;
+    // 海之家 type103：合宿时每名友情资格卡 +5%，仅海之家已建成时生效。
+    let sea_house_built = facilities[FacilityKind::SeaHouse.index()].level != 0;
+    let house_bps = if sea_house_built {
+        BPS_ONE + 500 * mods.friendship_eligible_count.max(0) as u32
+    } else {
+        BPS_ONE
+    };
+    let flash_factor = f64::from(house_bps) / f64::from(BPS_ONE);
+
+    let mut lower = [0i32; 6];
+    for i in 0..6 {
+        if bases[i] <= 0 {
+            continue;
+        }
+        let growth_factor = if i < 5 {
+            f64::from(100 + growth[i].max(0)) / 100.0
+        } else {
+            1.0
+        };
+        let mot_factor = f64::from(1000 + (motivation - 3) * (100 + motivation_pct)) / 1000.0;
+        let mut v = crate::game::train::trunc_sig(
+            f64::from(bases[i]) * growth_factor * friendship * training,
+            6,
+        );
+        v = crate::game::train::trunc_sig(v * heads, 6);
+        v = crate::game::train::trunc_sig(v * flash_factor, 6);
+        let integer = crate::game::train::round_sig_half_up(v * mot_factor, 5).floor() as i64;
+        lower[i] = integer.clamp(0, 100) as i32;
+    }
+
+    // 上层：该设施岛合宿训练效果 × 下层，封顶 100。
     let eff = data::facility_effect(
         facilities[kind.index()].level,
         facilities[kind.index()].route,
@@ -65,15 +173,34 @@ pub fn camp_train_gain(
     } else {
         eff.camp_other_bps
     };
-    // 最终 = 下层 + 上层，各封顶 100（单项最高 +200，与岛训同构）。
     let mut values = [0i32; 5];
-    for stat in 0..NUM_STATS {
-        let up = i64::from(lower[stat]) * i64::from(effect_bps) / i64::from(BPS_ONE);
-        values[stat] = lower[stat] + up.min(100) as i32;
+    for i in 0..NUM_STATS {
+        let up = i64::from(lower[i]) * i64::from(effect_bps) / i64::from(BPS_ONE);
+        values[i] = lower[i] + up.min(100) as i32;
     }
     let sp_up = i64::from(lower[5]) * i64::from(effect_bps) / i64::from(BPS_ONE);
     let skill_pt = lower[5] + sp_up.min(100) as i32;
-    let _ = flash_count;
+
+    let vital_delta = if vital_base > 0 {
+        vital_base
+            + if mods.friendship_eligible {
+                mods.wisdom_recovery
+            } else {
+                0
+            }
+    } else {
+        let mut num = 100i64;
+        let mut den = 100i64;
+        if mods.vital_reduction > 0 {
+            num *= i64::from(100 - mods.vital_reduction.clamp(0, 100));
+            den *= 100;
+        }
+        if mods.friendship_eligible && mods.friendship_training_vital_reduction > 0 {
+            num *= i64::from(100 - mods.friendship_training_vital_reduction.clamp(0, 100));
+            den *= 100;
+        }
+        (i64::from(vital_base) * num / den) as i32
+    };
 
     Ok((Stats { values, skill_pt }, vital_delta))
 }
@@ -105,7 +232,7 @@ mod tests {
             level: 5,
             route: Some(crate::types::Route::Instinct),
         };
-        let (gain, vital) = camp_train_gain(&facilities, FacilityKind::Speed, 0, BPS_ONE).unwrap();
+        let (gain, vital) = camp_train_gain(&facilities, FacilityKind::Speed).unwrap();
         assert_eq!(vital, -15);
         // 审计 S1：修复前只返回上层（≈0），修复后 = 下层(14+7) + 上层(21×50%≈10) ≈ 31。
         assert!(
@@ -127,7 +254,7 @@ mod tests {
             level: 5,
             route: Some(crate::types::Route::Instinct),
         };
-        let (gain, _) = camp_train_gain(&facilities, FacilityKind::Speed, 0, BPS_ONE).unwrap();
+        let (gain, _) = camp_train_gain(&facilities, FacilityKind::Speed).unwrap();
         // 耐力位基础 1 + 耐力设施主属性 7 = 8，上层再叠加。
         assert!(
             gain.values[1] > 1,
@@ -139,7 +266,7 @@ mod tests {
     #[test]
     fn camp_wisdom_recovers_vital() {
         let facilities = [Facility::new(); 6];
-        let (_, vital) = camp_train_gain(&facilities, FacilityKind::Wisdom, 0, BPS_ONE).unwrap();
+        let (_, vital) = camp_train_gain(&facilities, FacilityKind::Wisdom).unwrap();
         assert_eq!(vital, 5);
     }
 

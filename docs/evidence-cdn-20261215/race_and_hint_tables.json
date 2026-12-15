@@ -1,0 +1,147 @@
+{
+  "source": {
+    "hint_pool": "Android master.mdb single_mode_hint_gain + support_card_effect_table(Lv50) + skill_data",
+    "race_calendar": "single_mode_turn(turn_set_id=11) + single_mode_program + race_instance + race + single_mode_fan_count",
+    "target_route": "single_mode_route_race scenario_group_id=100 race_set_id=1001",
+    "tucker_repeat": "https://wiki.biligame.com/umamusume/%E6%9C%AC%E8%83%BD%E7%9A%84%E3%83%88%E3%83%AC%E3%83%BC%E3%83%8B%E3%83%B3%E3%82%B0 + UmaAiSharp ApplyTuckerRepeat",
+    "fixed_events": "UmaAiSharp PioneerScenario.FixedEvents.cs"
+  },
+  "hint_cards": [
+    {
+      "card_id": 30326,
+      "hint_rate_pct": 100,
+      "hint_level_bonus": 4,
+      "skill_candidates": 13,
+      "attr_reward": [
+        6,
+        0,
+        2,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "card_id": 30300,
+      "hint_rate_pct": 100,
+      "hint_level_bonus": 4,
+      "skill_candidates": 13,
+      "attr_reward": [
+        0,
+        6,
+        0,
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "card_id": 30301,
+      "hint_rate_pct": 80,
+      "hint_level_bonus": 3,
+      "skill_candidates": 12,
+      "attr_reward": [
+        0,
+        2,
+        6,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "card_id": 30325,
+      "hint_rate_pct": 100,
+      "hint_level_bonus": 4,
+      "skill_candidates": 13,
+      "attr_reward": [
+        1,
+        0,
+        1,
+        6,
+        0,
+        0
+      ]
+    },
+    {
+      "card_id": 30320,
+      "hint_rate_pct": 100,
+      "hint_level_bonus": 4,
+      "skill_candidates": 13,
+      "attr_reward": [
+        0,
+        0,
+        0,
+        0,
+        6,
+        5
+      ]
+    }
+  ],
+  "hint_unique_skill_groups": 63,
+  "race": {
+    "optional_turns": 61,
+    "optional_entries": 210,
+    "target_races": 7,
+    "fan_multiplier_weight": 3677,
+    "optional_fan_bonus_windows": {
+      "100": [
+        264,
+        895
+      ],
+      "200": [
+        15,
+        56
+      ],
+      "300": [
+        24,
+        69
+      ],
+      "other": [
+        20,
+        50
+      ]
+    },
+    "target_turns_1based": [
+      12,
+      27,
+      34,
+      44,
+      56,
+      70,
+      72
+    ]
+  },
+  "tucker_repeat": {
+    "story_id": 809049032,
+    "effects": {
+      "stamina": "5..=6",
+      "motivation": "+1 on great success",
+      "ordinary_card_affinity": "+20 next turn",
+      "tucker_bond": "+5"
+    },
+    "config_defaults": {
+      "tucker_repeat_rate_bps": 2000,
+      "tucker_repeat_great_rate_bps": 2500
+    },
+    "note": "概率为待校准占位，WIKI/公开素材未给概率"
+  },
+  "fixed_events": {
+    "index50": {
+      "fans_lt": 60000,
+      "low": "skill_pt+20",
+      "high": "character_effect 25"
+    },
+    "index54": {
+      "fans_lt": 70000,
+      "director_bond_lt": 60,
+      "low": "skill_pt+25,vital-5",
+      "high": "motivation+1"
+    },
+    "index71": {
+      "fans_lt": 120000,
+      "low": "skill_pt+20",
+      "high": "character_effect 10"
+    }
+  }
+}

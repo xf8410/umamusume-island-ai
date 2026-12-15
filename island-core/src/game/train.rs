@@ -17,10 +17,40 @@ pub struct IslandTrainContext {
     pub house_cards: u8,
     /// 每个屋外设施位的闪彩标记（羁绊≥80 且站得意位）。
     pub outdoor_flash: [bool; 5],
+    /// 屋外友情资格卡张数（得意设施且羁绊≥80；对应 UmaAiSharp `friendCount`）。
+    pub outdoor_friend_cards: u8,
     /// 屋外 PJ 成员数。
     pub outdoor_pj: u8,
+    /// 海之家内 PJ 成员数（不提供人数倍率，但计入发展 Pt 参与人数）。
+    pub house_pj: u8,
     /// 是否存在屋外友情（发展 Pt +20 的条件）。
     pub outdoor_friendship: bool,
+}
+
+/// 岛训练中支援卡按站位折算后的聚合加成。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IslandCardMods {
+    /// 卡面五维/SP 基础加成合计（未乘系数，`&CardTemplate` 的 type3..7/30）。
+    pub stat_bonus: [i32; 6],
+    /// 每维友情倍率分子/分母（逐卡 `100+scaled_bonus` 连乘）。
+    pub friendship_num: [i64; 6],
+    pub friendship_den: [i64; 6],
+    /// 每维训练加成（百分比，type8 按站位系数折算）。
+    pub training_pct: [i32; 6],
+    /// 每维干劲加成（百分比，type2 按站位系数折算）。
+    pub motivation_pct: [i32; 6],
+}
+
+impl Default for IslandCardMods {
+    fn default() -> Self {
+        Self {
+            stat_bonus: [0; 6],
+            friendship_num: [1; 6],
+            friendship_den: [1; 6],
+            training_pct: [0; 6],
+            motivation_pct: [0; 6],
+        }
+    }
 }
 
 /// 计算岛训练（SS）的五维 + 技能 Pt 收益。
@@ -46,14 +76,37 @@ pub fn island_train_gain_with_bonus(
     ctx: &IslandTrainContext,
     card_bonus: &[i32; 6],
 ) -> IslandResult<Stats> {
-    // ---- 下层 ----
-    let mut lower = [0i32; 6];
-    let total_people = ctx
-        .outdoor_cards_per_station
-        .iter()
-        .map(|&n| i32::from(n))
-        .sum::<i32>()
-        + i32::from(ctx.house_cards);
+    let mods = IslandCardMods {
+        stat_bonus: *card_bonus,
+        ..Default::default()
+    };
+    island_train_gain_with_mods(
+        facilities,
+        house_level,
+        house_effect_bps,
+        ctx,
+        &mods,
+        &[0; 5],
+        3,
+    )
+}
+
+/// 带真实支援卡词条、育成马成长率与干劲的岛训练收益计算。
+///
+/// 计算顺序（对齐 UmaAiSharp `TrainingNumericKernel.Island`）：
+/// `basis（固定基础+设施静态+卡面平值）× growth × friendship × training`
+/// → `× heads（战位人数倍率）` → `× flash（海之家闪彩人数×5%，若有海之家）`
+/// → `× motivation` 得下层（封顶 100）；上层为设施岛训效果 + 海之家 +
+/// 多设施闪彩加成之和乘以下层（封顶 100），总收益 = 下层 + 上层。
+pub fn island_train_gain_with_mods(
+    facilities: &[crate::types::Facility; 6],
+    house_level: u8,
+    house_effect_bps: u32,
+    ctx: &IslandTrainContext,
+    mods: &IslandCardMods,
+    growth: &[i32; 5],
+    motivation: i32,
+) -> IslandResult<Stats> {
     let head_bps = data::headcount_multiplier_bps(
         ctx.outdoor_cards_per_station
             .iter()
@@ -63,14 +116,17 @@ pub fn island_train_gain_with_bonus(
         i32::from(ctx.outdoor_pj),
     );
     let flash_count = ctx.outdoor_flash.iter().filter(|&&b| b).count();
-    // 审计 S3：机制 §4.3「按本回合闪彩总人数×5%在下层额外乘算」。
-    // 修复前该系数错置于上层；现合并进下层的乘算链。
-    let house_flash_bps = data::BPS_ONE + 500 * flash_count as u32;
-    let lower_factor = head_bps as i64 * i64::from(house_flash_bps) / i64::from(BPS_ONE);
+    // 海之家 type103：每名「友情资格卡」= 得意设施且羁绊≥80，+5%（不是按闪彩设施数）。
+    let house_factor = if house_level > 0 {
+        (i64::from(BPS_ONE) + 500 * i64::from(ctx.outdoor_friend_cards)) as f64 / f64::from(BPS_ONE)
+    } else {
+        1.0
+    };
+    let heads = f64::from(head_bps) / f64::from(BPS_ONE);
 
-    for (stat, slot) in lower.iter_mut().enumerate().take(NUM_STATS) {
+    let mut basis = [0i32; 6];
+    for (stat, slot) in basis.iter_mut().enumerate().take(NUM_STATS) {
         let mut base = data::island_train_base(stat)?;
-        // 静态设施加成：五项训练设施的主属性/副属性加成。
         for (idx, f) in facilities.iter().enumerate().take(5) {
             if f.level == 0 {
                 continue;
@@ -84,36 +140,67 @@ pub fn island_train_gain_with_bonus(
                 base += eff.sub_attr;
             }
         }
-        // 卡词条按站位折算后的贡献（站位越匹配，折算越高）。
-        base += card_bonus[stat];
-        // 下层：基础 ×（人数倍率 × 闪彩人数5%）复合系数。
-        let scaled = base as i64 * lower_factor / i64::from(BPS_ONE);
-        *slot = (scaled as i32).min(LAYER_CAP);
+        base += mods.stat_bonus[stat];
+        *slot = base;
     }
-    let sp_base =
-        data::island_train_base(5)? + data::sea_house_effect(house_level)?.sp + card_bonus[5];
-    lower[5] = sp_base.min(LAYER_CAP);
-
-    // ---- 上层：各设施岛训效果 + 海之家 + 多设施闪彩（闪彩×5%已移回下层）----
-    let mut upper_factor = house_effect_bps;
+    let mut sp_base =
+        data::island_train_base(5)? + data::sea_house_effect(house_level)?.sp + mods.stat_bonus[5];
     for f in facilities.iter().take(5) {
         if f.level == 0 {
             continue;
         }
-        upper_factor += data::facility_effect(f.level, f.route)?.island_train_bps;
+        sp_base += data::facility_effect(f.level, f.route)?.sp;
     }
-    upper_factor += data::multi_flash_bonus_bps(flash_count);
+    basis[5] = sp_base;
+
+    let mut lower = [0i32; 6];
+    for i in 0..6 {
+        let growth_factor = if i < 5 {
+            f64::from(100 + growth[i].max(0)) / 100.0
+        } else {
+            1.0
+        };
+        let friendship = mods.friendship_num[i] as f64 / mods.friendship_den[i] as f64;
+        let training = f64::from(100 + mods.training_pct[i]) / 100.0;
+        let mot_factor =
+            f64::from(1000 + (motivation - 3) * (100 + mods.motivation_pct[i])) / 1000.0;
+        let mut v = trunc_sig(basis[i] as f64 * growth_factor * friendship * training, 6);
+        v = trunc_sig(v * heads, 6);
+        v = trunc_sig(v * house_factor, 6);
+        let integer = round_sig_half_up(v * mot_factor, 5).floor() as i64;
+        lower[i] = integer.clamp(0, i64::from(LAYER_CAP)) as i32;
+    }
+
+    // ---- 上层：逐分量岛训效果% ----
+    // UmaAiSharp `TrainingNumericKernel.Island`：
+    // percent(component) = 本设施 type2 cond0（仅作用于 HasTarget：自身属性/副属性/SP）
+    //   + 海之家 type2 cond0（全属性）+ type104 cond0 target=友情设施数（全属性，
+    //     2/3/4/5/6 个设施 → 25/65/70/75/80%）。
+    let multi_flash_bps = data::multi_flash_bonus_bps(flash_count);
+    let mut percents = [0u32; 6];
+    for (i, pct) in percents.iter_mut().enumerate() {
+        let mut v = house_effect_bps.saturating_add(multi_flash_bps);
+        for (idx, f) in facilities.iter().take(5).enumerate() {
+            if f.level == 0 {
+                continue;
+            }
+            let kind = FacilityKind::from_index(idx)?;
+            if data::station_coeff_bps(kind, i)? > 0 {
+                v = v.saturating_add(data::facility_effect(f.level, f.route)?.island_train_bps);
+            }
+        }
+        *pct = v;
+    }
 
     let mut values = [0i32; 5];
     for stat in 0..NUM_STATS {
-        let up = lower[stat] as i64 * i64::from(upper_factor) / i64::from(BPS_ONE);
+        let up = i64::from(lower[stat]) * i64::from(percents[stat]) / i64::from(BPS_ONE);
         values[stat] = (i64::from(lower[stat]) + up.min(i64::from(LAYER_CAP)))
             .min(i64::from(LAYER_CAP * 2)) as i32;
     }
-    let sp_up = i64::from(lower[5]) * i64::from(upper_factor) / i64::from(BPS_ONE);
+    let sp_up = i64::from(lower[5]) * i64::from(percents[5]) / i64::from(BPS_ONE);
     let sp = (i64::from(lower[5]) + sp_up.min(i64::from(LAYER_CAP))).min(i64::from(LAYER_CAP * 2))
         as i32;
-    let _ = total_people;
 
     Ok(Stats {
         values,
@@ -121,23 +208,62 @@ pub fn island_train_gain_with_bonus(
     })
 }
 
+/// 10 的整数次幂表（`10^0 ..= 10^15`，f64 可精确表示）。
+const POW10: [f64; 16] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+];
+
+/// 快速求 `floor(log10(|x|))`（`1 <= x <= 1e15` 走查表，其余回退 `log10`）。
+///
+/// 训练/岛训每维每层要调用 3 次 `trunc_sig` + 1 次 `round_sig_half_up`，
+/// `ScorePolicy` 每回合对 5 个候选各算一遍，`log10` + `powi` 的超越函数开销
+/// 占去单局大头；10 的幂查表与原实现数学等价。
+#[inline]
+fn decimal_exponent(x: f64) -> i32 {
+    let a = x.abs();
+    if (1.0..=1e15).contains(&a) {
+        let mut lo = 0usize;
+        let mut hi = POW10.len() - 1;
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if POW10[mid] <= a {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo as i32
+    } else {
+        a.log10().floor() as i32
+    }
+}
+
+#[inline]
+fn pow10(exp: i32) -> f64 {
+    if (0..POW10.len() as i32).contains(&exp) {
+        POW10[exp as usize]
+    } else {
+        10f64.powi(exp)
+    }
+}
+
 /// 十进制有效数字截断（实包 D6：截断到 6 位有效数字）。
-fn trunc_sig(x: f64, digits: i32) -> f64 {
+pub(crate) fn trunc_sig(x: f64, digits: i32) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
     }
-    let e = x.abs().log10().floor() as i32;
-    let scale = 10f64.powi(digits - 1 - e);
+    let e = decimal_exponent(x);
+    let scale = pow10(digits - 1 - e);
     (x * scale).trunc() / scale
 }
 
 /// 十进制有效数字四舍五入（实包 R5：半位向上保留 5 位有效数字）。
-fn round_sig_half_up(x: f64, digits: i32) -> f64 {
+pub(crate) fn round_sig_half_up(x: f64, digits: i32) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
     }
-    let e = x.abs().log10().floor() as i32;
-    let scale = 10f64.powi(digits - 1 - e);
+    let e = decimal_exponent(x);
+    let scale = pow10(digits - 1 - e);
     (x * scale + 0.5).floor() / scale
 }
 
@@ -154,6 +280,14 @@ pub struct CardTrainingMods {
     pub friendship_den: i64,
     /// 是否有友情训练资格（得意类型位且羁绊≥80）。
     pub friendship_eligible: bool,
+    /// 本槽内友情资格卡张数（海之家/合宿 type103 倍率按张数计）。
+    pub friendship_eligible_count: i32,
+    /// 固有 113：友情训练时追加的训练加成（type8，百分比）。
+    pub friendship_training_training_pct: i32,
+    /// 固有 113：友情训练时追加的干劲加成（type2，百分比）。
+    pub friendship_training_motivation_pct: i32,
+    /// 固有 113：友情训练时追加的体力消耗降低（type28，百分比）。
+    pub friendship_training_vital_reduction: i32,
     /// 干劲效果合计（type2，百分比）。
     pub motivation_bonus_pct: i32,
     /// 五维基础加成合计（type3..7）。
@@ -168,6 +302,8 @@ pub struct CardTrainingMods {
     pub vital_reduction: i32,
     /// 智力回复（type31，仅友情训练生效）。
     pub wisdom_recovery: i32,
+    /// 本槽是否包含塔克（友人卡）。
+    pub tucker_present: bool,
 }
 
 impl Default for CardTrainingMods {
@@ -178,6 +314,10 @@ impl Default for CardTrainingMods {
             friendship_num: 1,
             friendship_den: 1,
             friendship_eligible: false,
+            friendship_eligible_count: 0,
+            friendship_training_training_pct: 0,
+            friendship_training_motivation_pct: 0,
+            friendship_training_vital_reduction: 0,
             motivation_bonus_pct: 0,
             stat_bonus: [0; 5],
             skill_pt_bonus: 0,
@@ -185,6 +325,7 @@ impl Default for CardTrainingMods {
             failure_reduction_len: 0,
             vital_reduction: 0,
             wisdom_recovery: 0,
+            tucker_present: false,
         }
     }
 }
@@ -196,21 +337,29 @@ impl CardTrainingMods {
     }
 }
 
-/// 汇总某训练项目的参与卡效果。
-pub fn card_training_mods(
+/// 汇总某一训练槽内实际参与卡的效果（`mask` 为 6 张卡的出现位掩码）。
+///
+/// 与 UmaAiSharp `TrainingSupportEffects` 一致：槽内任意支援卡都会贡献
+/// 五维/训练/干劲/技能 Pt/体力与失败率减免；友情倍率与智力回体只在
+/// 「得意属性卡 + 羁绊≥80」时生效。
+pub fn card_training_mods_for_mask(
     cards: &[crate::types::SupportCard; NUM_CARDS],
     stat: usize,
+    mask: u8,
 ) -> CardTrainingMods {
     let mut m = CardTrainingMods::default();
-    for card in cards.iter() {
-        let matches = data::card_stat_index(card.kind) == Some(stat);
-        let is_tucker = card.is_tucker();
-        if !(matches || is_tucker) {
+    for (ci, card) in cards.iter().enumerate() {
+        if (mask >> ci) & 1 == 0 {
             continue;
         }
-        let t = data::card_template(card.kind);
+        let t = data::card_template_for(card);
         let bond_ok = card.friendship >= 80;
+        let is_tucker = card.is_tucker();
+        let matches = data::card_stat_index_for(card) == Some(stat);
         m.supporters += 1;
+        if is_tucker {
+            m.tucker_present = true;
+        }
         m.training_bonus_pct += t.training_bonus + if bond_ok { t.bond_training_bonus } else { 0 };
         m.motivation_bonus_pct += t.motivation_bonus;
         for i in 0..NUM_STATS {
@@ -226,10 +375,39 @@ pub fn card_training_mods(
             m.friendship_num *= 100 + i64::from(fb);
             m.friendship_den *= 100;
             m.friendship_eligible = true;
+            m.friendship_eligible_count += 1;
             m.wisdom_recovery += t.wisdom_recovery;
+        }
+        // 固有 113：友情训练追加效果（UmaAiSharp `ReadFriendshipTrainingEffects`）。
+        if t.unique_type == 113 {
+            let kind = t.unique_params[1];
+            let amount = t.unique_params[2];
+            match kind {
+                8 => m.friendship_training_training_pct += amount,
+                2 => m.friendship_training_motivation_pct += amount,
+                28 => m.friendship_training_vital_reduction += amount.clamp(0, 100),
+                _ => {}
+            }
         }
     }
     m
+}
+
+/// 汇总某训练项目的参与卡效果（简化口径：得意属性卡与塔克恒参与）。
+///
+/// 供不使用回合面板的底层单测与工具使用；正式模拟走
+/// [`card_training_mods_for_mask`]（按本回合发牌面板）。
+pub fn card_training_mods(
+    cards: &[crate::types::SupportCard; NUM_CARDS],
+    stat: usize,
+) -> CardTrainingMods {
+    let mut mask = 0u8;
+    for (ci, card) in cards.iter().enumerate() {
+        if data::card_stat_index_for(card) == Some(stat) || card.is_tucker() {
+            mask |= 1u8 << ci;
+        }
+    }
+    card_training_mods_for_mask(cards, stat, mask)
 }
 
 /// 普通训练收益（实包口径：基础表 + 卡效果 + 人数/干劲倍率 + D6/R5 量化 + 评价会加成）。
@@ -244,11 +422,88 @@ pub fn normal_train_gain(
     cards: &[crate::types::SupportCard; NUM_CARDS],
     guests: i32,
 ) -> IslandResult<(Stats, i32)> {
+    normal_train_gain_with_growth(
+        train_level,
+        stat,
+        upper_bps,
+        motivation,
+        &[0; 5],
+        cards,
+        guests,
+    )
+}
+
+/// 带育成马五维成长率的普通训练收益（简化口径：得意卡与塔克恒参与）。
+pub fn normal_train_gain_with_growth(
+    train_level: u8,
+    stat: usize,
+    upper_bps: u32,
+    motivation: i32,
+    growth: &[i32; 5],
+    cards: &[crate::types::SupportCard; NUM_CARDS],
+    guests: i32,
+) -> IslandResult<(Stats, i32)> {
+    let mut mask = 0u8;
+    for (ci, card) in cards.iter().enumerate() {
+        if data::card_stat_index_for(card) == Some(stat) || card.is_tucker() {
+            mask |= 1u8 << ci;
+        }
+    }
+    normal_train_gain_for_mask(
+        train_level,
+        stat,
+        upper_bps,
+        motivation,
+        growth,
+        cards,
+        mask,
+        guests,
+    )
+}
+
+/// 带育成马五维成长率、按本槽出现卡掩码（`mask`）结算的普通训练收益。
+///
+/// 返回（五维与技能 Pt 增益、体力变化）。`guests` 为本槽 PJ 成员数
+/// （面板已保证 `mask` 卡数 + `guests` ≤ 5）。不包含设施主属性加成。
+#[allow(clippy::too_many_arguments)]
+pub fn normal_train_gain_for_mask(
+    train_level: u8,
+    stat: usize,
+    upper_bps: u32,
+    motivation: i32,
+    growth: &[i32; 5],
+    cards: &[crate::types::SupportCard; NUM_CARDS],
+    mask: u8,
+    guests: i32,
+) -> IslandResult<(Stats, i32)> {
+    let mods = card_training_mods_for_mask(cards, stat, mask);
+    normal_train_gain_for_mask_with_mods(
+        train_level,
+        stat,
+        upper_bps,
+        motivation,
+        growth,
+        &mods,
+        guests,
+    )
+}
+
+/// 同 [`normal_train_gain_for_mask`]，但由调用方传入已汇总的参与卡词条
+/// （避免评分策略/模拟器对同一槽位重复解析支援卡模板）。
+#[allow(clippy::too_many_arguments)]
+pub fn normal_train_gain_for_mask_with_mods(
+    train_level: u8,
+    stat: usize,
+    upper_bps: u32,
+    motivation: i32,
+    growth: &[i32; 5],
+    mods: &CardTrainingMods,
+    guests: i32,
+) -> IslandResult<(Stats, i32)> {
     if stat >= NUM_STATS {
         return Err(IslandError::Overflow);
     }
     let (base, vital_base, sp_base) = data::ordinary_train_base(stat, train_level)?;
-    let mods = card_training_mods(cards, stat);
 
     let mut bases = [0.0f64; 6];
     for (i, b) in base.iter().enumerate() {
@@ -260,18 +515,34 @@ pub fn normal_train_gain(
     }
     bases[5] = f64::from(sp_base + mods.skill_pt_bonus);
 
-    let training = f64::from(100 + mods.training_bonus_pct) / 100.0;
+    let training_pct = mods.training_bonus_pct
+        + if mods.friendship_eligible {
+            mods.friendship_training_training_pct
+        } else {
+            0
+        };
+    let motivation_pct = mods.motivation_bonus_pct
+        + if mods.friendship_eligible {
+            mods.friendship_training_motivation_pct
+        } else {
+            0
+        };
+    let training = f64::from(100 + training_pct) / 100.0;
     let friendship = mods.friendship_num as f64 / mods.friendship_den as f64;
     let heads = f64::from(100 + 5 * (guests + mods.supporters)) / 100.0;
-    let motivation_factor =
-        f64::from(1000 + (motivation - 3) * (100 + mods.motivation_bonus_pct)) / 1000.0;
+    let motivation_factor = f64::from(1000 + (motivation - 3) * (100 + motivation_pct)) / 1000.0;
     let percent = i64::from(upper_bps / 100);
 
     let mut values = [0i32; 5];
     let mut skill_pt = 0i32;
     for i in 0..6 {
         // 实包量化顺序：B×G×F×T → D6；×人数 → D6；×海之家(无) → D6；×干劲 → R5 后截断。
-        let mut v = trunc_sig(bases[i] * friendship * training, 6);
+        let growth_factor = if i < 5 {
+            f64::from(100 + growth[i].max(0)) / 100.0
+        } else {
+            1.0
+        };
+        let mut v = trunc_sig(bases[i] * growth_factor * friendship * training, 6);
         v = trunc_sig(v * heads, 6);
         let integer = round_sig_half_up(v * motivation_factor, 5).floor() as i64;
         let lower = integer.clamp(0, 100);
@@ -292,27 +563,47 @@ pub fn normal_train_gain(
             } else {
                 0
             }
-    } else if mods.vital_reduction > 0 {
-        let v = i64::from(vital_base) * i64::from(100 - mods.vital_reduction.clamp(0, 100)) / 100;
-        v as i32
     } else {
-        vital_base
+        let mut factor_num = 100i64;
+        let mut factor_den = 100i64;
+        if mods.vital_reduction > 0 {
+            factor_num *= i64::from(100 - mods.vital_reduction.clamp(0, 100));
+            factor_den *= 100;
+        }
+        if mods.friendship_eligible && mods.friendship_training_vital_reduction > 0 {
+            factor_num *= i64::from(100 - mods.friendship_training_vital_reduction.clamp(0, 100));
+            factor_den *= 100;
+        }
+        (i64::from(vital_base) * factor_num / factor_den) as i32
     };
 
     Ok((Stats { values, skill_pt }, vital_delta))
 }
 
-/// 普通训练成功后的羁绊结算：参与卡普通 +7、友人 +4、爱娇 +2，封顶 100。
-pub fn normal_train_bond_gain(cards: &mut [crate::types::SupportCard; NUM_CARDS], stat: usize) {
-    for card in cards.iter_mut() {
-        let matches = data::card_stat_index(card.kind) == Some(stat);
-        if !(matches || card.is_tucker()) {
+/// 普通训练成功后的羁绊结算：仅本槽参与的支援卡获得羁绊（普通 +7、友人 +4、爱娇 +2）。
+pub fn normal_train_bond_gain_for_mask(
+    cards: &mut [crate::types::SupportCard; NUM_CARDS],
+    mask: u8,
+) {
+    for (ci, card) in cards.iter_mut().enumerate() {
+        if (mask >> ci) & 1 == 0 {
             continue;
         }
         let base = if card.is_tucker() { 4 } else { 7 };
         let bonus = if card.aikyo { 2 } else { 0 };
         card.friendship = (card.friendship + base + bonus).min(100);
     }
+}
+
+/// 普通训练成功后的羁绊结算：参与卡普通 +7、友人 +4、爱娇 +2，封顶 100。
+pub fn normal_train_bond_gain(cards: &mut [crate::types::SupportCard; NUM_CARDS], stat: usize) {
+    let mut mask = 0u8;
+    for (ci, card) in cards.iter().enumerate() {
+        if data::card_stat_index_for(card) == Some(stat) || card.is_tucker() {
+            mask |= 1u8 << ci;
+        }
+    }
+    normal_train_bond_gain_for_mask(cards, mask);
 }
 
 /// 岛训后置：全队羁绊（普通卡 +10、塔克 +7，爱娇 +2），封顶 100。
@@ -350,6 +641,7 @@ mod tests {
         let ctx = IslandTrainContext {
             outdoor_cards_per_station: [2; 5],
             outdoor_flash: [true; 5],
+            outdoor_friend_cards: 5,
             ..Default::default()
         };
         let gain = island_train_gain(&facilities, 3, 1500, &ctx).unwrap();
@@ -370,6 +662,7 @@ mod tests {
         ];
         core::array::from_fn(|i| crate::types::SupportCard {
             kind: kinds[i],
+            card_id: 0,
             friendship: 0,
             aikyo: false,
         })
@@ -406,6 +699,7 @@ mod tests {
     fn bond_gain_for_all_cards() {
         let mut cards = [crate::types::SupportCard {
             kind: CardKind::Speed,
+            card_id: 0,
             friendship: 0,
             aikyo: false,
         }; 6];
@@ -413,5 +707,16 @@ mod tests {
         island_train_bond_gain(&mut cards);
         assert_eq!(cards[0].friendship, 10);
         assert_eq!(cards[5].friendship, 7);
+    }
+
+    #[test]
+    fn decimal_exponent_matches_log10_floor() {
+        for i in 1..=20_000u32 {
+            let a = f64::from(i) * 0.37;
+            assert_eq!(decimal_exponent(a), a.log10().floor() as i32, "a={a}");
+        }
+        assert_eq!(decimal_exponent(0.5), -1);
+        assert_eq!(decimal_exponent(1.0), 0);
+        assert_eq!(decimal_exponent(1e15), 15);
     }
 }

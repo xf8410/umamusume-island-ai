@@ -338,11 +338,16 @@ pub enum CardKind {
     Tucker,
 }
 
+/// 塔克·布莱恩支援卡编号（CDN `support_card_data.id`）。
+pub const TUCKER_CARD_ID: u32 = 30257;
+
 /// 支援卡运行期状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SupportCard {
-    /// 种类。
+    /// 种类（当 `card_id == 0` 时作为默认代表卡的兼容标识）。
     pub kind: CardKind,
+    /// CDN 支援卡编号；`0` 表示回退到 `kind` 对应的默认代表卡（测试兼容）。
+    pub card_id: u32,
     /// 羁绊 `0..=100` 以上。
     pub friendship: i32,
     /// 是否拥有「爱娇○」（羁绊获取 +2）。
@@ -351,8 +356,15 @@ pub struct SupportCard {
 
 impl SupportCard {
     /// 是否为塔克。
+    ///
+    /// 指定了 `card_id` 时按卡编号判定（仅 `30257` 为塔克），否则按
+    /// `kind == CardKind::Tucker` 的旧口径判定。
     pub fn is_tucker(&self) -> bool {
-        matches!(self.kind, CardKind::Tucker)
+        if self.card_id != 0 {
+            self.card_id == TUCKER_CARD_ID
+        } else {
+            matches!(self.kind, CardKind::Tucker)
+        }
     }
 }
 
@@ -437,10 +449,18 @@ impl Action {
 pub struct RunResult {
     /// 使用的主种子。
     pub seed: u64,
-    /// 终局官方分（未含评价会结局加成前的物理分）。
+    /// 终局评价点（未含结局加成）。
     pub raw_score: i32,
-    /// 终局官方分（含结局加成）。
+    /// 终局评价点（含结局加成；属性分 + PT 折算分 + 技能分）。
     pub final_score: i32,
+    /// 终局属性分（含结局加成，来自 `StatusToPoint` 对五维求和）。
+    pub attribute_score: i32,
+    /// 终局技能分（结局技能 + 用 skill_pt 习得的技能）。
+    pub skill_score: i32,
+    /// PT 折算分：`floor(skill_pt + 6.5 × total_hints) × 1.88`（截断）。
+    pub pt_score: i32,
+    /// 折算用总 PT（剩余技能点 + Hint 等级 × 6.5，向下取整）。
+    pub total_pt: i32,
     /// 五维终值。
     pub stats: Stats,
     /// 5 次评价会档位。

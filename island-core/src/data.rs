@@ -10,6 +10,14 @@ use crate::types::{
 };
 use crate::{IslandError, IslandResult, NUM_PLANS};
 
+pub mod card;
+pub mod hint;
+pub mod inherent;
+pub mod race;
+pub mod rank;
+pub mod skill;
+pub mod uma;
+
 /// 万分比单位（100%）。
 pub const BPS_ONE: u32 = 10_000;
 
@@ -21,6 +29,26 @@ pub const STAT_CAPS: [i32; 5] = [1850, 1700, 1700, 1600, 1300];
 /// 取某维属性上限。
 pub fn stat_cap(stat: usize) -> IslandResult<i32> {
     STAT_CAPS.get(stat).copied().ok_or(IslandError::Overflow)
+}
+
+/// 蓝因子星级 → 初始五维加成（`succession_initial_factor` factor_type=1,value_2=0）。
+pub fn blue_factor_attribute_points(stars: u8) -> i32 {
+    match stars {
+        1 => 5,
+        2 => 12,
+        3 => 21,
+        _ => 0,
+    }
+}
+
+/// 蓝因子星级 → 五维上限突破（`succession_initial_factor` factor_type=1,value_2=1）。
+pub fn blue_factor_limit_points(stars: u8) -> i32 {
+    match stars {
+        1 => 4,
+        2 => 9,
+        3 => 16,
+        _ => 0,
+    }
 }
 
 // ---- 建设计划格数与阈值 ----
@@ -501,161 +529,64 @@ pub fn failure_rate_percent_with_reductions(k: u32, vital: i32, reductions: &[i3
     (rate as i32).clamp(0, 100)
 }
 
-// ---- 支援卡模板（代表卡组，Lv50 / 满破，取自 Android master） ----
+// ---- 支援卡模板（CDN 全量，默认代表卡组） ----
 
-/// 支援卡效果模板。
-///
-/// 数值来自 `support_card_effect_table`（Lv50 取值）+ `support_card_unique_effect`
-/// （固有 101 的羁绊≥80 条件段）。`stat_bonus` 下标同五维（速/耐/力/根/智）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CardTemplate {
-    /// 卡号（master `support_card_data.id`）。
-    pub card_id: u32,
-    /// 初始羁绊（type14）。
-    pub initial_bond: i32,
-    /// 友情加成（type1，百分比）。
-    pub friendship_bonus: i32,
-    /// 羁绊≥80 时额外友情加成（固有 101）。
-    pub bond_friendship_bonus: i32,
-    /// 干劲效果（type2，百分比）。
-    pub motivation_bonus: i32,
-    /// 训练加成（type8，百分比）。
-    pub training_bonus: i32,
-    /// 羁绊≥80 时额外训练加成（固有 101）。
-    pub bond_training_bonus: i32,
-    /// 五维基础加成（type3..7）。
-    pub stat_bonus: [i32; 5],
-    /// 羁绊≥80 时额外五维加成（固有 101）。
-    pub bond_stat_bonus: [i32; 5],
-    /// 技能 Pt 加成（type30）。
-    pub skill_pt_bonus: i32,
-    /// 羁绊≥80 时额外技能 Pt 加成（固有 101）。
-    pub bond_skill_pt_bonus: i32,
-    /// 智力回复（type31，仅友情训练生效）。
-    pub wisdom_recovery: i32,
-    /// 失败率降低（type27，百分点）。
-    pub failure_reduction: i32,
-    /// 体力消耗降低（type28，百分比）。
-    pub vital_reduction: i32,
+pub use card::SupportCardTemplate as CardTemplate;
+
+/// 按 `card_id` 查 CDN 支援卡模板（572 张全量）。
+pub fn card_template_by_id(card_id: u32) -> Option<&'static CardTemplate> {
+    card::card(card_id)
 }
 
-/// 6 张代表卡模板（速/耐/力/根/智 SSR + 塔克 30257）。
-pub const CARD_TEMPLATES: [CardTemplate; 6] = [
-    // 速度 SSR 30326
-    CardTemplate {
-        card_id: 30326,
-        initial_bond: 30,
-        friendship_bonus: 35,
-        bond_friendship_bonus: 0,
-        motivation_bonus: 50,
-        training_bonus: 20,
-        bond_training_bonus: 5,
-        stat_bonus: [0, 0, 1, 0, 0],
-        bond_stat_bonus: [1, 0, 0, 0, 0],
-        skill_pt_bonus: 2,
-        bond_skill_pt_bonus: 0,
-        wisdom_recovery: 0,
-        failure_reduction: 0,
-        vital_reduction: 0,
-    },
-    // 耐力 SSR 30300
-    CardTemplate {
-        card_id: 30300,
-        initial_bond: 35,
-        friendship_bonus: 30,
-        bond_friendship_bonus: 0,
-        motivation_bonus: 30,
-        training_bonus: 20,
-        bond_training_bonus: 5,
-        stat_bonus: [0, 0, 0, 1, 0],
-        bond_stat_bonus: [0, 0, 0, 1, 0],
-        skill_pt_bonus: 2,
-        bond_skill_pt_bonus: 0,
-        wisdom_recovery: 0,
-        failure_reduction: 0,
-        vital_reduction: 0,
-    },
-    // 力量 SSR 30301
-    CardTemplate {
-        card_id: 30301,
-        initial_bond: 30,
-        friendship_bonus: 25,
-        bond_friendship_bonus: 0,
-        motivation_bonus: 40,
-        training_bonus: 20,
-        bond_training_bonus: 5,
-        stat_bonus: [0, 0, 1, 0, 0],
-        bond_stat_bonus: [0, 0, 1, 0, 0],
-        skill_pt_bonus: 2,
-        bond_skill_pt_bonus: 0,
-        wisdom_recovery: 0,
-        failure_reduction: 0,
-        vital_reduction: 0,
-    },
-    // 根性 SSR 30325
-    CardTemplate {
-        card_id: 30325,
-        initial_bond: 30,
-        friendship_bonus: 30,
-        bond_friendship_bonus: 0,
-        motivation_bonus: 30,
-        training_bonus: 20,
-        bond_training_bonus: 0,
-        stat_bonus: [2, 0, 1, 0, 0],
-        bond_stat_bonus: [0, 0, 0, 0, 0],
-        skill_pt_bonus: 0,
-        bond_skill_pt_bonus: 2,
-        wisdom_recovery: 0,
-        failure_reduction: 0,
-        vital_reduction: 0,
-    },
-    // 智力 SSR 30320
-    CardTemplate {
-        card_id: 30320,
-        initial_bond: 30,
-        friendship_bonus: 30,
-        bond_friendship_bonus: 10,
-        motivation_bonus: 30,
-        training_bonus: 20,
-        bond_training_bonus: 0,
-        stat_bonus: [0, 0, 0, 0, 2],
-        bond_stat_bonus: [0, 0, 0, 0, 1],
-        skill_pt_bonus: 1,
-        bond_skill_pt_bonus: 0,
-        wisdom_recovery: 5,
-        failure_reduction: 0,
-        vital_reduction: 0,
-    },
-    // 友人卡 塔克 30257
-    CardTemplate {
-        card_id: 30257,
-        initial_bond: 25,
-        friendship_bonus: 0,
-        bond_friendship_bonus: 0,
-        motivation_bonus: 30,
-        training_bonus: 10,
-        bond_training_bonus: 0,
-        stat_bonus: [0, 1, 0, 1, 0],
-        bond_stat_bonus: [0, 0, 0, 0, 0],
-        skill_pt_bonus: 0,
-        bond_skill_pt_bonus: 0,
-        wisdom_recovery: 0,
-        failure_reduction: 20,
-        vital_reduction: 20,
-    },
-];
-
-/// 取某类支援卡的模板。
+/// 取某类支援卡的默认代表卡模板。
 pub fn card_template(kind: CardKind) -> &'static CardTemplate {
-    let idx = match kind {
-        CardKind::Speed => 0,
-        CardKind::Stamina => 1,
-        CardKind::Power => 2,
-        CardKind::Guts => 3,
-        CardKind::Wisdom => 4,
-        CardKind::Tucker => 5,
-    };
-    &CARD_TEMPLATES[idx]
+    card::default_card(kind)
+}
+
+/// 取指定支援卡状态的模板：优先按 `card.card_id` 查 CDN 全量表，
+/// `card_id == 0` 时回退到 `kind` 对应的默认代表卡（测试兼容）。
+pub fn card_template_for(card: &crate::types::SupportCard) -> &'static CardTemplate {
+    if card.card_id != 0 {
+        if let Some(tpl) = card::card(card.card_id) {
+            return tpl;
+        }
+    }
+    card::default_card(card.kind)
+}
+
+/// 支援卡模板的得意训练槽（`None` 表示友人/团队等非普通训练卡）。
+pub fn card_template_stat_index(tpl: &CardTemplate) -> Option<usize> {
+    match tpl.card_type {
+        0 => Some(SPEED),
+        1 => Some(STAMINA),
+        2 => Some(POWER),
+        3 => Some(GUTS),
+        4 => Some(WISDOM),
+        _ => None,
+    }
+}
+
+/// 支援卡模板对应的种类标签（友人/团队归入 `CardKind::Tucker` 占位，
+/// 实际是否塔克由 `SupportCard::is_tucker` 按 `card_id` 判定）。
+pub fn card_kind_for_template(tpl: &CardTemplate) -> CardKind {
+    match tpl.card_type {
+        0 => CardKind::Speed,
+        1 => CardKind::Stamina,
+        2 => CardKind::Power,
+        3 => CardKind::Guts,
+        4 => CardKind::Wisdom,
+        _ => CardKind::Tucker,
+    }
+}
+
+/// 指定支援卡状态的得意训练槽。
+pub fn card_stat_index_for(card: &crate::types::SupportCard) -> Option<usize> {
+    if card.card_id != 0 {
+        if let Some(tpl) = card::card(card.card_id) {
+            return card_template_stat_index(tpl);
+        }
+    }
+    card_stat_index(card.kind)
 }
 
 // ---- 岛训练固定基础值 ----
@@ -703,6 +634,137 @@ pub fn tucker_affinity_bonus(source: TuckerAffinitySource) -> i32 {
 
 /// 塔克外出（第 8–60 回合）选上项的发展 Pt 加值（Lv50 满破）。
 pub const TUCKER_OUTING_DEVPT: i32 = 80;
+
+/// 塔克外出（第 8–60 回合）选上项的技能 Pt 加值（Lv50 满破）。
+pub const TUCKER_OUTING_SKILL_PT: i32 = 3;
+
+/// 塔克 5 段外出的资源奖励分量（`n` 为 1..=5 段）。
+///
+/// 权威来源：UmaAiSharp `PioneerScenario.HomeActions.cs::FriendOuting` +
+/// `TuckerEventSettlement.cs`（支援 30257 / 突破4 / 经验118185 实包核验）。
+/// `scaling`（type25 recovery / type26 resource 加成）在本仓代表卡组为 0，
+/// 故取未缩放基础值。字段：回体、体力上限增量、五维增益 `[速,耐,力,根,智]`。
+pub struct TuckerOutingReward {
+    pub recovery: i32,
+    pub max_vital: i32,
+    pub stats: [i32; 5],
+}
+
+/// 取塔克第 `n` 段外出的奖励分量（1..=5；越界返回第 1 段）。
+///
+/// 分段对应权威 `step = n-1`：回体 20/20/50/25/30；第 1 段体力上限 +4；
+/// 属性 step0=耐+35、step1=速+30、step3=耐+15/根+15、step4=力+30。
+pub fn tucker_outing_reward(n: u8) -> TuckerOutingReward {
+    let step = if n == 0 { 0 } else { (n - 1).min(4) };
+    let (recovery, max_vital, stats) = match step {
+        0 => (20, 4, [0, 35, 0, 0, 0]),
+        1 => (20, 0, [30, 0, 0, 0, 0]),
+        2 => (50, 0, [0, 0, 0, 0, 0]),
+        3 => (25, 0, [0, 15, 0, 15, 0]),
+        _ => (30, 0, [0, 0, 30, 0, 0]),
+    };
+    TuckerOutingReward {
+        recovery,
+        max_vital,
+        stats,
+    }
+}
+
+/// 塔克外出羁绊增量（每次 +5，持有「爱娇」再 +2）。
+pub const TUCKER_OUTING_BOND: i32 = 5;
+
+/// 塔克首次同训奖励（`ApplyFirstFriendTraining`，实包核验）。
+/// 体力上限 +4、羁绊 +10、速/耐/力各 +5、干劲 +1。
+pub const TUCKER_FIRST_MEET_MAX_VITAL: i32 = 4;
+pub const TUCKER_FIRST_MEET_BOND: i32 = 10;
+pub const TUCKER_FIRST_MEET_STAT: i32 = 5;
+
+// ---- 剧本链接角色技能 Hint（资深 9 月固定事件）----
+
+/// 资深 9 月固定事件的回合索引（人类回合号第 65 回合 = 索引 64，本仓约定索引=回合号-1，
+/// 与 +2 岛训券事件 `advance_stage` 中 `turn==64` 一致；机制说明 §7.2/§9）。
+///
+/// 数据来源：CDN `single_mode_special_chara`(scenario_id=11) 六名角色、
+/// `text_data` cat=6 角色名、cat=47 技能名索引、`skill_data` 技能 id/rarity 逐项验证
+/// （见 `docs/evidence-cdn-20261215/README.md` §4.3）。
+pub const LINK_SKILL_GRANT_TURN: usize = 64;
+
+/// 一名链接角色的赠送技能记录。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkCharacterSkill {
+    /// 角色 chara_id（CDN `single_mode_special_chara` scenario_id=11）。
+    pub chara_id: u32,
+    /// 对应 `LinkCharacter` 枚举下标（0..5，顺序同枚举声明）。
+    pub link_index: usize,
+    /// 赠送技能的 `skill_data.id`。
+    pub skill_id: u32,
+    /// 技能 rarity（CDN `skill_data.rarity`）。
+    pub rarity: u8,
+    /// 技能名（CDN `text_data` cat=47）。
+    pub skill_name: &'static str,
+}
+
+/// 六名链接角色的赠送技能表（顺序同 `LinkCharacter` 枚举）。
+///
+/// chara_id：1021 玉藻十字 / 1027 目白莱恩 / 1031 艾尼斯风神 /
+/// 1040 黄金城市 / 1069 樱花千代王 / 9049 塔克·布莱恩。
+pub const LINK_CHARACTER_SKILLS: [LinkCharacterSkill; 6] = [
+    LinkCharacterSkill {
+        chara_id: 1021,
+        link_index: 0,
+        skill_id: 201611,
+        rarity: 1,
+        skill_name: "尻尾上がり",
+    },
+    LinkCharacterSkill {
+        chara_id: 1027,
+        link_index: 1,
+        skill_id: 202452,
+        rarity: 1,
+        skill_name: "キレる脚",
+    },
+    LinkCharacterSkill {
+        chara_id: 1031,
+        link_index: 2,
+        skill_id: 203112,
+        rarity: 1,
+        skill_name: "正面突破",
+    },
+    LinkCharacterSkill {
+        chara_id: 1040,
+        link_index: 3,
+        skill_id: 202662,
+        rarity: 1,
+        skill_name: "込み上げる熱",
+    },
+    LinkCharacterSkill {
+        chara_id: 1069,
+        link_index: 4,
+        skill_id: 203222,
+        rarity: 1,
+        skill_name: "アグレッシブ",
+    },
+    LinkCharacterSkill {
+        chara_id: 9049,
+        link_index: 5,
+        skill_id: 200461,
+        rarity: 2,
+        skill_name: "アガッてきた！",
+    },
+];
+
+/// 按 `LinkCharacter` 枚举下标取赠送技能记录。
+pub fn link_character_skill(link_index: usize) -> Option<LinkCharacterSkill> {
+    LINK_CHARACTER_SKILLS.get(link_index).copied()
+}
+
+/// 按 chara_id 反查赠送技能记录。
+pub fn link_character_skill_by_chara(chara_id: u32) -> Option<LinkCharacterSkill> {
+    LINK_CHARACTER_SKILLS
+        .iter()
+        .copied()
+        .find(|s| s.chara_id == chara_id)
+}
 
 // ---- 评价会奖励与持续增益 ----
 
@@ -870,6 +932,42 @@ pub fn zero_stats() -> Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_character_skills_match_cdn() {
+        // CDN scenario_id=11 六名链接角色 → skill_data.id，逐项验证。
+        assert_eq!(LINK_CHARACTER_SKILLS.len(), 6);
+        assert_eq!(LINK_CHARACTER_SKILLS[0].skill_id, 201611); // 玉藻十字 尻尾上がり
+        assert_eq!(LINK_CHARACTER_SKILLS[1].skill_id, 202452); // 目白莱恩 キレる脚
+        assert_eq!(LINK_CHARACTER_SKILLS[2].skill_id, 203112); // 艾尼斯风神 正面突破
+        assert_eq!(LINK_CHARACTER_SKILLS[3].skill_id, 202662); // 黄金城市 込み上げる熱
+        assert_eq!(LINK_CHARACTER_SKILLS[4].skill_id, 203222); // 樱花千代王 アグレッシブ
+        assert_eq!(LINK_CHARACTER_SKILLS[5].skill_id, 200461); // 塔克 アガッてきた！
+                                                               // 反查与下标一致。
+        for (i, s) in LINK_CHARACTER_SKILLS.iter().enumerate() {
+            assert_eq!(link_character_skill(i), Some(*s));
+            assert_eq!(link_character_skill_by_chara(s.chara_id), Some(*s));
+            assert_eq!(s.link_index, i);
+        }
+        assert!(link_character_skill(6).is_none());
+        assert_eq!(LINK_SKILL_GRANT_TURN, 64); // 第 65 回合 = 索引 64
+    }
+
+    #[test]
+    fn tucker_outing_rewards_match_package() {
+        // 权威 FriendOuting + TuckerEventSettlement（step = n-1）。
+        let r1 = tucker_outing_reward(1);
+        assert_eq!(r1.recovery, 20);
+        assert_eq!(r1.max_vital, 4); // 第1段体力上限 +4
+        assert_eq!(r1.stats, [0, 35, 0, 0, 0]); // 耐 +35
+        let r3 = tucker_outing_reward(3);
+        assert_eq!(r3.recovery, 50); // step2 回体 50
+        let r4 = tucker_outing_reward(4);
+        assert_eq!(r4.stats, [0, 15, 0, 15, 0]); // 耐+15/根+15
+        let r5 = tucker_outing_reward(5);
+        assert_eq!(r5.recovery, 30);
+        assert_eq!(r5.stats, [0, 0, 30, 0, 0]); // 力 +30
+    }
 
     #[test]
     fn budget_slots_match_spec() {

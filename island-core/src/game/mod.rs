@@ -3,11 +3,16 @@
 pub mod action;
 pub mod camp;
 pub mod evaluation;
+pub mod event;
+pub mod hint;
+pub mod panel;
 pub mod plan;
+pub mod race;
 pub mod scoring;
 pub mod stationing;
 pub mod ticket;
 pub mod train;
+pub mod tucker;
 
 use crate::config::IslandConfig;
 use crate::data::{TuckerTier, BPS_ONE};
@@ -57,6 +62,8 @@ pub struct IslandGame {
     pub grades: [EvaluationGrade; NUM_PLANS],
     /// 当前持续增益。
     pub buff: PhaseBuff,
+    /// 五维属性上限（剧本基值 + 开局继承蓝因子上限突破）。
+    pub stat_limits: [i32; 5],
     /// 编成支援卡。
     pub cards: [SupportCard; NUM_CARDS],
     /// PJ 成员数（含 NPC）。
@@ -65,12 +72,34 @@ pub struct IslandGame {
     pub tucker_affinity_bps: u32,
     /// 已完成的塔克外出段数 `0..=5`。
     pub tucker_outings: u8,
+    /// 塔克是否已首次同训（首次触发体力上限+4 / 羁绊+10 / 速耐力+5 / 干劲+1）。
+    pub tucker_met: bool,
     /// 理事长羁绊。
     pub chairman_bond: i32,
+    /// 粉丝数（比赛获胜累计，固定事件阈值用）。
+    pub fans: u32,
+    /// 角色效果位掩码（`1 << effect_id`，如 25=正面思考、10=事件效果）。
+    pub character_effects: u32,
+    /// 各技能组 Hint 等级 `0..=5`（下标同 `data::hint::HINT_SKILL_IDS` 槽位）。
+    pub hint_levels: [u8; crate::data::hint::HINT_SKILL_COUNT],
+    /// 每张支援卡累计获得的 Hint 等级（单卡上限 60，`max_hint_per_card`）。
+    pub card_hint_totals: [u8; NUM_CARDS],
     /// 训练等级（5 项，普通训练成功 4 次升 1 级）。
     pub train_levels: [u8; 5],
     /// 各训练成功次数（用于升级）。
     pub train_successes: [u8; 5],
+    /// 第 65 回合资深 9 月固定事件已获链接角色技能 Hint（下标同 `LinkCharacter`）。
+    ///
+    /// 机制 §7.2：按编入或育成的链接角色赠送对应技能 Hint。当前模型仅能确定
+    /// 塔克（由 `config.has_tucker()` 编入）；其余 5 名 PJ 链接角色身份未被追踪，
+    /// 故不在模拟里凭空假设，只保留记录位供显式输入时写入。
+    pub link_skill_hints: [bool; 6],
+    /// 普通故事：支援卡三线进度（First / Second / Third，各上限 5）。
+    pub ordinary_support: [u8; 3],
+    /// 普通故事：育成角色故事已触发掩码（7 位）。
+    pub trainee_story_mask: u8,
+    /// 普通故事：育成角色故事已触发数（上限 7）。
+    pub trainee_story_count: u8,
 
     // ---- 运行期 ----
     /// 随机源。
@@ -79,6 +108,16 @@ pub struct IslandGame {
     pub config: IslandConfig,
     /// 累计岛训次数。
     pub island_train_count: u32,
+    /// 育成马（驾驶员）五维成长率 `[速,耐,力,根,智]`（百分比）。
+    pub trainee_growth: [i32; 5],
+    /// 育成马脚质适性 `[逃,先,差,追]`（1..=8）。
+    pub trainee_style_aptitudes: [u8; 4],
+    /// 育成马距离适性 `[短,英里,中,长]`（1..=8）。
+    pub trainee_distance_aptitudes: [u8; 4],
+    /// 本回合普通训练面板（发牌结果）。
+    pub panel: panel::TrainingPanel,
+    /// 面板所属回合（`usize::MAX` 表示尚未发放）。
+    pub panel_turn: usize,
 }
 
 impl IslandGame {
@@ -88,35 +127,69 @@ impl IslandGame {
         let tier = config.tucker_tier();
         let mut cards = [SupportCard {
             kind: CardKind::Speed,
+            card_id: 0,
             friendship: 0,
             aikyo: false,
         }; NUM_CARDS];
-        // 默认卡组：速/耐/力/根/智 各一张 + 塔克（若编入）。
-        let kinds = [
-            CardKind::Speed,
-            CardKind::Stamina,
-            CardKind::Power,
-            CardKind::Guts,
-            CardKind::Wisdom,
-        ];
+        // 编成按 `config.deck_ids`（CDN 572 张全量表）；未编入塔克时塔克卡位
+        // 回退为默认智力卡（30320），与旧行为一致。
+        let fallback_wisdom = crate::data::card::default_card(CardKind::Wisdom).card_id;
         for (slot, card) in cards.iter_mut().enumerate() {
-            if slot < 5 {
-                card.kind = kinds[slot];
-            } else if config.has_tucker() {
-                card.kind = CardKind::Tucker;
-            } else {
-                card.kind = CardKind::Wisdom;
+            let mut card_id = config.deck_ids[slot];
+            let tpl = crate::data::card_template_by_id(card_id)
+                .ok_or(crate::IslandError::InvalidSupportCard(card_id))?;
+            if card_id == TUCKER_CARD_ID && !config.has_tucker() {
+                card_id = fallback_wisdom;
             }
+            let tpl = if card_id == config.deck_ids[slot] {
+                tpl
+            } else {
+                crate::data::card_template_by_id(card_id)
+                    .ok_or(crate::IslandError::InvalidSupportCard(card_id))?
+            };
+            card.card_id = card_id;
+            card.kind = crate::data::card_kind_for_template(tpl);
             // 初始羁绊取卡模板的 type14（master Lv50 值）。
-            card.friendship = crate::data::card_template(card.kind).initial_bond;
+            card.friendship = tpl.initial_bond;
+        }
+        let trainee = crate::data::uma::trainee(config.trainee_card_id)
+            .ok_or(crate::IslandError::InvalidTrainee(config.trainee_card_id))?;
+        let initial_raw = crate::data::uma::trainee_initial(trainee, config.trainee_rarity);
+        let mut initial = [0i32; 5];
+        let mut initial_support_pt = 0i32;
+        for (i, v) in initial_raw.iter().enumerate() {
+            initial[i] = *v;
+        }
+        // 开局继承：五维上限 = 剧本基值上限 + 蓝因子上限突破；初始五维 += 蓝因子属性点。
+        let mut stat_limits = crate::data::STAT_CAPS;
+        for factor in config.blue_factors.iter() {
+            let stat = usize::from(factor.stat);
+            if stat >= 5 || factor.stars == 0 {
+                continue;
+            }
+            let points = crate::data::blue_factor_attribute_points(factor.stars);
+            let limit = crate::data::blue_factor_limit_points(factor.stars);
+            initial[stat] += points;
+            stat_limits[stat] += limit;
+        }
+        // 支援卡初始五维与初始 PT（type9..13/32）在开局写入。
+        for card in cards.iter() {
+            let tpl = crate::data::card_template_for(card);
+            for (i, slot) in initial.iter_mut().enumerate() {
+                *slot += tpl.initial_bonus[i];
+            }
+            initial_support_pt += tpl.initial_bonus[5];
+        }
+        for (i, slot) in initial.iter_mut().enumerate() {
+            *slot = (*slot).min(stat_limits[i]);
         }
         let mut game = Self {
             turn: 0,
             stage: Stage::Begin,
             phase: GamePhase::Regular,
             stats: Stats {
-                values: [0; 5],
-                skill_pt: config.initial_skill_pt,
+                values: initial,
+                skill_pt: config.initial_skill_pt.saturating_add(initial_support_pt),
             },
             vital: config.initial_vital,
             max_vital: config.max_vital,
@@ -130,20 +203,116 @@ impl IslandGame {
             tickets: 0,
             grades: [EvaluationGrade::Good; NUM_PLANS],
             buff: PhaseBuff::default(),
+            stat_limits,
             cards,
             pj_members: 6,
             tucker_affinity_bps: BPS_ONE,
             tucker_outings: 0,
+            tucker_met: false,
             chairman_bond: 0,
+            fans: 0,
+            character_effects: 0,
+            hint_levels: [0; crate::data::hint::HINT_SKILL_COUNT],
+            card_hint_totals: [0; NUM_CARDS],
             train_levels: [1; 5],
             train_successes: [0; 5],
+            link_skill_hints: [false; 6],
+            ordinary_support: [0; 3],
+            trainee_story_mask: 0,
+            trainee_story_count: 0,
             rng: Rng::new(config.seed),
             config,
             island_train_count: 0,
+            trainee_growth: trainee.growth,
+            trainee_style_aptitudes: trainee.style_aptitudes,
+            trainee_distance_aptitudes: trainee.distance_aptitudes,
+            panel: panel::TrainingPanel::default(),
+            panel_turn: usize::MAX,
         };
         game.phase = game.phase_for_current_turn();
         let _ = tier; // tier 在计划制定时使用
         Ok(game)
+    }
+
+    /// 是否持有指定编号的角色效果。
+    pub fn has_character_effect(&self, id: u32) -> bool {
+        id < 32 && (self.character_effects & (1_u32 << id)) != 0
+    }
+
+    /// 写入一个角色效果位。
+    pub fn add_character_effect(&mut self, id: u32) {
+        if id < 32 {
+            self.character_effects |= 1_u32 << id;
+        }
+    }
+
+    /// 消耗一个角色效果位。
+    pub fn remove_character_effect(&mut self, id: u32) {
+        if id < 32 {
+            self.character_effects &= !(1_u32 << id);
+        }
+    }
+
+    /// 累加当前期发展 Pt（第 5 期评价会后不再获得）。
+    pub fn add_dev_pt(&mut self, pt: i32) {
+        if self.turn > 59 {
+            return;
+        }
+        let phase = self.current_plan.min(NUM_PLANS - 1);
+        if let Some(v) = self.dev_pt.get_mut(phase) {
+            *v = v.saturating_add(pt);
+        }
+    }
+
+    /// 第 65 回合资深 9 月固定事件：按已编入链接角色写入技能 Hint 位。
+    ///
+    /// 当前仅塔克（友人卡）由配置确定可授予；返回本次是否写入了任一 Hint。
+    pub fn grant_turn65_link_skill_hint(&mut self) -> bool {
+        if self.turn != crate::data::LINK_SKILL_GRANT_TURN {
+            return false;
+        }
+        let mut granted = false;
+        if self.config.has_tucker() {
+            if let Some(skill) = crate::data::link_character_skill_by_chara(9049) {
+                if !self.link_skill_hints[skill.link_index] {
+                    self.link_skill_hints[skill.link_index] = true;
+                    granted = true;
+                }
+            }
+        }
+        granted
+    }
+
+    /// 塔克首次同训奖励（幂等）：体力上限 +4、羁绊 +10、速/耐/力各 +5、干劲 +1。
+    ///
+    /// 权威来源：UmaAiSharp `ApplyFirstFriendTraining`（实包核验）。
+    /// 返回是否本次实际触发（已首遇则为 false）。
+    pub fn apply_tucker_first_meet(&mut self) -> bool {
+        if self.tucker_met || !self.config.has_tucker() {
+            return false;
+        }
+        self.tucker_met = true;
+        self.max_vital += crate::data::TUCKER_FIRST_MEET_MAX_VITAL;
+        // 羁绊 +10（塔克卡位 5）。
+        if let Some(card) = self.cards.get_mut(5) {
+            card.friendship = (card.friendship + crate::data::TUCKER_FIRST_MEET_BOND).min(100);
+        }
+        // 速/耐/力各 +5（受属性上限约束）。
+        for stat in [
+            crate::types::SPEED,
+            crate::types::STAMINA,
+            crate::types::POWER,
+        ] {
+            let cur = self.stats.values[stat];
+            self.stats.values[stat] = cur
+                + crate::data::apply_stat_gain(
+                    cur,
+                    crate::data::TUCKER_FIRST_MEET_STAT,
+                    self.stat_limits[stat],
+                );
+        }
+        self.motivation = (self.motivation + 1).min(5);
+        true
     }
 
     /// 由当前回合推导大阶段。
@@ -164,6 +333,14 @@ impl IslandGame {
     /// 当前塔克档位。
     pub fn tucker_tier(&self) -> TuckerTier {
         self.config.tucker_tier()
+    }
+
+    /// 确保本回合发牌面板已生成（幂等，由 `seed + turn` 派生独立随机流）。
+    pub fn ensure_panel(&mut self) {
+        if self.panel_turn != self.turn {
+            self.panel = panel::draw_panel(self);
+            self.panel_turn = self.turn;
+        }
     }
 
     /// 推进到下一阶段，回合末自动推进回合。返回是否发生了回合跨越。
@@ -189,6 +366,8 @@ impl IslandGame {
         if self.turn >= crate::MAX_TURN {
             return Ok(());
         }
+        // 回合末固定事件（夏合宿结束属性 / 新年抽奖）先于回合同步结算。
+        event::apply_end_of_turn_events(self)?;
         self.turn += 1;
         self.phase = self.phase_for_current_turn();
         // 塔克临时得意率仅次一回合生效，回合推进后清除。
@@ -202,6 +381,11 @@ impl IslandGame {
         if self.turn == 72 {
             self.tickets = 0;
         }
+        // 新回合面板在下次行动前重抽。
+        self.panel_turn = usize::MAX;
+        // 新回合到达事件：固定回合事件 + 普通随机故事事件。
+        event::apply_arrival_events(self)?;
+        event::apply_ordinary_story(self)?;
         Ok(())
     }
 
@@ -265,6 +449,66 @@ mod tests {
         assert_eq!(g.facilities.len(), NUM_FACILITIES);
         assert!(g.cards[5].is_tucker());
         assert_eq!(g.pj_members, 6);
+        assert_eq!(g.link_skill_hints, [false; 6]);
+    }
+
+    #[test]
+    fn tucker_first_meet_is_idempotent_and_matches_package() {
+        let mut g = IslandGame::new(IslandConfig::default()).unwrap();
+        let vital0 = g.max_vital;
+        let bond0 = g.cards[5].friendship;
+        let mot0 = g.motivation;
+        let speed0 = g.stats.values[crate::types::SPEED];
+        let stamina0 = g.stats.values[crate::types::STAMINA];
+        let power0 = g.stats.values[crate::types::POWER];
+        assert!(g.apply_tucker_first_meet());
+        assert_eq!(g.max_vital, vital0 + 4);
+        assert_eq!(g.cards[5].friendship, bond0 + 10);
+        assert_eq!(g.motivation, (mot0 + 1).min(5));
+        assert_eq!(g.stats.values[crate::types::SPEED], speed0 + 5);
+        assert_eq!(g.stats.values[crate::types::STAMINA], stamina0 + 5);
+        assert_eq!(g.stats.values[crate::types::POWER], power0 + 5);
+        // 幂等：再次调用不重复授予。
+        assert!(!g.apply_tucker_first_meet());
+        assert_eq!(g.max_vital, vital0 + 4);
+    }
+
+    #[test]
+    fn tucker_first_meet_skipped_without_tucker() {
+        let cfg = IslandConfig {
+            tucker_level: 0,
+            ..Default::default()
+        };
+        let mut g = IslandGame::new(cfg).unwrap();
+        let vital0 = g.max_vital;
+        assert!(!g.apply_tucker_first_meet());
+        assert_eq!(g.max_vital, vital0);
+    }
+
+    #[test]
+    fn turn65_grants_tucker_link_skill_hint() {
+        // 机制 §7.2：第 65 回合（索引 64）按编入链接角色赠送技能 Hint；
+        // 当前仅塔克由 config 确定，对应 LINK_CHARACTER_SKILLS[5]。
+        let mut g = IslandGame::new(IslandConfig::default()).unwrap(); // 默认编入塔克
+        g.turn = 63;
+        assert!(!g.grant_turn65_link_skill_hint()); // 非触发回合一事不做
+        g.turn = 64;
+        assert!(g.grant_turn65_link_skill_hint());
+        assert!(g.link_skill_hints[5]); // 塔克 アガッてきた！
+                                        // 幂等：再次调用不重复授予。
+        assert!(!g.grant_turn65_link_skill_hint());
+    }
+
+    #[test]
+    fn turn65_no_tucker_no_link_hint() {
+        let cfg = IslandConfig {
+            tucker_level: 0,
+            ..Default::default()
+        };
+        let mut g = IslandGame::new(cfg).unwrap();
+        g.turn = 64;
+        assert!(!g.grant_turn65_link_skill_hint());
+        assert_eq!(g.link_skill_hints, [false; 6]);
     }
 
     #[test]

@@ -1,12 +1,15 @@
 //! 离线模拟器：驱动 `IslandGame` 走完 78 回合，应用动作结算并汇总终局结果。
 
 use island_core::config::IslandConfig;
-use island_core::data::{self, BPS_ONE};
+use island_core::data;
 use island_core::game::action::legal_actions;
 use island_core::game::camp;
 use island_core::game::evaluation;
+use island_core::game::hint;
 use island_core::game::plan;
+use island_core::game::race;
 use island_core::game::scoring;
+use island_core::game::tucker;
 use island_core::game::{evaluation_turn, IslandGame};
 use island_core::rng::seed_at;
 use island_core::search::DecisionPolicy;
@@ -27,24 +30,15 @@ pub struct SimStats {
 }
 
 fn add_devpt(game: &mut IslandGame, pt: i32) {
-    let phase = game.current_plan.min(4);
-    if let Some(v) = game.dev_pt.get_mut(phase) {
-        *v = v.saturating_add(pt);
-    }
-}
-
-/// 普通训练失败率（万分比）：master 系数 + `jp-failure-preview-v2` + 参与卡失败率降低。
-fn training_fail_bps(game: &IslandGame, stat: usize, level: u8) -> u32 {
-    let mods = island_core::game::train::card_training_mods(&game.cards, stat);
-    let k = data::failure_rate_k(stat, level).unwrap_or(0);
-    let pct = data::failure_rate_percent_with_reductions(k, game.vital, mods.reductions());
-    (pct.max(0) as u32) * 100
+    // 审计 D5/偏差3：机制说明 cat=63「所有建设计划结束后不再获得发展 Pt」。
+    // 第 5 期评价会在 turn=59 结算；turn>59 后不得继续累加发展 Pt。
+    game.add_dev_pt(pt);
 }
 
 /// 把一次原始属性增益按 1200 分段换算 + 属性上限截断后写入局面。
 fn apply_gain(game: &mut IslandGame, gain: &island_core::types::Stats) {
     for (i, &raw) in gain.values.iter().enumerate() {
-        let cap = data::STAT_CAPS[i];
+        let cap = game.stat_limits[i];
         let cur = game.stats.values[i];
         game.stats.values[i] = cur + data::apply_stat_gain(cur, raw, cap);
     }
@@ -58,23 +52,30 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
         return Err(IslandError::NoLegalAction(game.turn));
     }
     let buff_bps = game.buff.devpt_bps;
+    game.ensure_panel();
     match action {
         Action::Train(stat) => {
+            // 权威 ApplyFirstFriendTraining：塔克首次同训即触发（不依赖训练成败）。
+            let first_meet = game.apply_tucker_first_meet();
             let level = game.train_levels[stat];
-            let mods = island_core::game::train::card_training_mods(&game.cards, stat);
-            // 单个训练槽总人数上限 5：参与支援卡优先，其余由 PJ 成员补足。
-            let guests = (5 - mods.supporters)
-                .max(0)
-                .min(game.pj_members.min(i32::MAX as usize) as i32);
-            let (mut gain, vital_delta) = island_core::game::train::normal_train_gain(
-                level,
-                stat,
-                game.buff.train_upper_bps,
-                game.motivation,
-                &game.cards,
-                guests,
-            )?;
-            let failed = game.rng.chance_bps(training_fail_bps(game, stat, level));
+            let mask = game.panel.cards[stat];
+            let mods =
+                island_core::game::train::card_training_mods_for_mask(&game.cards, stat, mask);
+            let guests = game.panel.guest_count(stat);
+            let (mut gain, vital_delta) =
+                island_core::game::train::normal_train_gain_for_mask_with_mods(
+                    level,
+                    stat,
+                    game.buff.train_upper_bps,
+                    game.motivation,
+                    &game.trainee_growth,
+                    &mods,
+                    guests,
+                )?;
+            let k = data::failure_rate_k(stat, level).unwrap_or(0);
+            let fail_pct =
+                data::failure_rate_percent_with_reductions(k, game.vital, mods.reductions());
+            let failed = game.rng.chance_bps((fail_pct.max(0) as u32) * 100);
             if failed {
                 // 失败：属性收益减半、不计升级次数与羁绊。
                 for v in gain.values.iter_mut() {
@@ -87,19 +88,27 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
                     game.train_successes[stat] = 0;
                     game.train_levels[stat] = (game.train_levels[stat] + 1).min(5);
                 }
-                island_core::game::train::normal_train_bond_gain(&mut game.cards, stat);
+                island_core::game::train::normal_train_bond_gain_for_mask(&mut game.cards, mask);
+                // 审计 D2/偏差2：塔克须实际出现在本槽（面板掩码）才给同槽 +60。
+                if mods.tucker_present {
+                    game.tucker_affinity_bps = island_core::game::train::combine_tucker_affinity(
+                        game.tucker_affinity_bps,
+                        TuckerAffinitySource::SameSlot,
+                    );
+                }
+                // 理事长登场（简化模型：每次普通训练成功视为登场）+7。
+                game.chairman_bond = (game.chairman_bond + 7).min(100);
+                // UmaAiSharp 顺序：先塔克重复事件，再 Hint 结算。
+                if !first_meet {
+                    let _ = tucker::apply_tucker_repeat(game);
+                }
+                hint::settle_normal_training_hint(game, stat)?;
             }
             apply_gain(game, &gain);
             game.vital = (game.vital + vital_delta).clamp(0, game.max_vital);
             let people = mods.supporters + guests;
             let pt = data::devpt_training(people, buff_bps, mods.friendship_eligible);
             add_devpt(game, pt);
-            if game.config.has_tucker() {
-                game.tucker_affinity_bps = island_core::game::train::combine_tucker_affinity(
-                    game.tucker_affinity_bps,
-                    TuckerAffinitySource::SameSlot,
-                );
-            }
         }
         Action::IslandTrain => {
             if game.tickets == 0 {
@@ -108,14 +117,23 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
             game.tickets -= 1;
             let house_level = game.facilities[FacilityKind::SeaHouse.index()].level;
             let house_bps = data::sea_house_effect(house_level)?.island_all_bps;
-            // Phase 1 C：按卡面折算系数求最优站位，再算岛训收益。
-            let (gain, plan) = island_core::game::stationing::island_train_gain_optimized(
+            // 站位直接由本回合普通训练面板映射（不重新抽卡）。
+            let mut rng = island_core::game::stationing::house_rng(game.config.seed, game.turn);
+            let (gain, plan) = island_core::game::stationing::island_train_gain_from_panel(
                 &game.cards,
                 &game.facilities,
+                &game.panel,
                 house_bps,
+                &game.trainee_growth,
+                game.motivation,
+                game.pj_members,
+                &mut rng,
             )?;
             apply_gain(game, &gain);
             island_core::game::train::island_train_bond_gain(&mut game.cards);
+            // 岛训：塔克参与即重复事件，再结算全站位 Hint（Lv5 槽位先全领）。
+            let _ = tucker::apply_tucker_repeat(game);
+            hint::settle_island_training_hint(game, &plan)?;
             // 审计 M7：发展 Pt 用实际参与人数与屋外友情，而非硬编码 6/false。
             let people = i32::from(
                 plan.ctx
@@ -124,11 +142,12 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
                     .copied()
                     .sum::<u8>(),
             ) + i32::from(plan.ctx.house_cards)
-                + i32::from(plan.ctx.outdoor_pj);
+                + i32::from(plan.ctx.outdoor_pj)
+                + i32::from(plan.ctx.house_pj);
             let pt = data::devpt_island_train(people, buff_bps, plan.ctx.outdoor_friendship);
             add_devpt(game, pt);
             game.island_train_count += 1;
-            if game.config.has_tucker() {
+            if island_core::game::stationing::tucker_present_in_stationing(&game.cards, &plan) {
                 game.tucker_affinity_bps = island_core::game::train::combine_tucker_affinity(
                     game.tucker_affinity_bps,
                     TuckerAffinitySource::IslandTrainPresent,
@@ -138,19 +157,47 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
         Action::CampTrain(stat) => {
             let kind = FacilityKind::from_index(stat)?;
             camp::validate_camp_target(kind)?;
-            let (mut gain, vital_delta) =
-                camp::camp_train_gain(&game.facilities, kind, 0, BPS_ONE)?;
+            let mask = game.panel.cards[stat];
+            let camp_mods =
+                island_core::game::train::card_training_mods_for_mask(&game.cards, stat, mask);
+            let camp_guests = game.panel.guest_count(stat);
+            let (mut gain, vital_delta) = camp::camp_train_gain_for_mask_with_mods(
+                &game.facilities,
+                kind,
+                game.motivation,
+                &game.trainee_growth,
+                &camp_mods,
+                camp_guests,
+            )?;
             // 合宿失败率使用对应训练 Lv5 的 master 系数（3601..3605 与 Lv5 相同）。
-            let failed = game.rng.chance_bps(training_fail_bps(game, stat, 5));
+            let k5 = data::failure_rate_k(stat, 5).unwrap_or(0);
+            let fail_pct =
+                data::failure_rate_percent_with_reductions(k5, game.vital, camp_mods.reductions());
+            let failed = game.rng.chance_bps((fail_pct.max(0) as u32) * 100);
             if failed {
                 for v in gain.values.iter_mut() {
                     *v /= 2;
                 }
                 gain.skill_pt /= 2;
+            } else {
+                island_core::game::train::normal_train_bond_gain_for_mask(&mut game.cards, mask);
+                if camp_mods.tucker_present {
+                    // 审计 D2/偏差2：合宿成功时塔克须在本槽（面板掩码）才触发同槽 +60。
+                    game.tucker_affinity_bps = island_core::game::train::combine_tucker_affinity(
+                        game.tucker_affinity_bps,
+                        TuckerAffinitySource::SameSlot,
+                    );
+                }
+                game.chairman_bond = (game.chairman_bond + 7).min(100);
+                let _ = tucker::apply_tucker_repeat(game);
+                hint::settle_camp_training_hint(game, stat)?;
             }
             apply_gain(game, &gain);
             game.vital = (game.vital + vital_delta).clamp(0, game.max_vital);
-            let pt = data::devpt_training(4, buff_bps, false);
+            // 审计 D4/偏差4：普通训练与岛合宿共用
+            // (60+6×participants)×(100+bonus+友情20)/100，participants 计本槽支援卡与 PJ。
+            let people = camp_mods.supporters + camp_guests;
+            let pt = data::devpt_training(people, buff_bps, camp_mods.friendship_eligible);
             add_devpt(game, pt);
         }
         Action::Rest => {
@@ -162,32 +209,47 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
             game.vital = (game.vital + vital).min(game.max_vital);
             game.motivation = (game.motivation + mot).min(5);
         }
-        Action::TargetRace | Action::OptionalRace => {
-            let target = matches!(action, Action::TargetRace);
-            let house =
-                data::sea_house_effect(game.facilities[FacilityKind::SeaHouse.index()].level)?;
-            let pt = data::devpt_race(target, house.non_target_race_percent, buff_bps);
-            add_devpt(game, pt);
-            game.vital = (game.vital - 15).max(0);
+        Action::TargetRace => {
+            race::settle_target_race(game)?;
+        }
+        Action::OptionalRace => {
+            race::settle_optional_race(game)?;
         }
         Action::TuckerOuting(n) => {
             game.tucker_outings = n.max(game.tucker_outings);
+            // 权威实包 `FriendOuting`（step=n-1）：分段回体 / 第1段体力上限+4 /
+            // 分段属性 / 羁绊+5 / 干劲+1。第8–60回合另给发展Pt+80、技能Pt+3。
+            let reward = data::tucker_outing_reward(n);
+            game.max_vital += reward.max_vital;
+            game.vital = (game.vital + reward.recovery).min(game.max_vital);
+            game.motivation = (game.motivation + 1).min(5);
+            for (stat, &v) in reward.stats.iter().enumerate() {
+                if v > 0 {
+                    let cur = game.stats.values[stat];
+                    game.stats.values[stat] =
+                        cur + data::apply_stat_gain(cur, v, game.stat_limits[stat]);
+                }
+            }
+            if let Some(card) = game.cards.get_mut(5) {
+                let bonus = if card.aikyo { 2 } else { 0 };
+                card.friendship = (card.friendship + data::TUCKER_OUTING_BOND + bonus).min(100);
+            }
             if (8..=60).contains(&game.turn) {
                 add_devpt(game, data::TUCKER_OUTING_DEVPT);
+                game.stats.skill_pt = game
+                    .stats
+                    .skill_pt
+                    .saturating_add(data::TUCKER_OUTING_SKILL_PT);
             }
-            game.vital = (game.vital + 30).min(game.max_vital);
             game.tucker_affinity_bps = island_core::game::train::combine_tucker_affinity(
                 game.tucker_affinity_bps,
                 TuckerAffinitySource::Outing(n),
             );
         }
+        // 事件层已改为回合开始/结束自动结算（`game::event`），事件动作不再是
+        // 合法动作；此处保留空实现以维持枚举穷尽。
         Action::EventUp | Action::EventDown => {
-            let delta = if matches!(action, Action::EventUp) {
-                5
-            } else {
-                3
-            };
-            game.stats.add(0, delta)?;
+            island_core::game::event::resolve_event_action(game, action)?;
         }
     }
     Ok(())
@@ -198,6 +260,9 @@ fn end_turn_settlement(game: &mut IslandGame) -> IslandResult<()> {
     if game.phase == GamePhase::Regular && game.turn <= 59 {
         plan::settle_thresholds(game)?;
     }
+    // 机制 §7.2 / CDN：第 65 回合资深 9 月固定事件赠送链接角色技能 Hint。
+    // 当前仅塔克由 config 明确编入可确定授予；其余 PJ 角色身份未追踪，不凭空假设。
+    let _ = game.grant_turn65_link_skill_hint();
     if let Some(phase) = evaluation_turn(game.turn) {
         evaluation::settle_evaluation(game, phase)?;
         // 第 2–5 期计划紧接评价会后制定，不占行动回合。
@@ -228,6 +293,8 @@ pub fn rollout_from_state(
     loop {
         while game.stage != Stage::End {
             if game.stage == Stage::Train {
+                // 面板由 seed+turn 确定性派生：决策前预抽一次并缓存，后续结算复用。
+                game.ensure_panel();
                 let action = policy.decide(&game)?;
                 apply_action(&mut game, action)?;
             }
@@ -288,6 +355,8 @@ fn run_game_impl(
         // 走完当前回合的五个阶段；Train 阶段执行决策。
         while game.stage != Stage::End {
             if game.stage == Stage::Train {
+                // 面板由 seed+turn 确定性派生：决策前预抽一次并缓存，后续结算复用。
+                game.ensure_panel();
                 let action = policy.decide(&game)?;
                 // 决策时快照状态并生成理由（在动作应用之前）。
                 if let Some(t) = trace.as_mut() {
@@ -321,18 +390,69 @@ fn run_game_impl(
     Ok((result, stats))
 }
 
+/// 可用工作线程数：`ISLAND_THREADS` 环境变量优先，否则取逻辑核数；
+/// 结果不超过任务数（单任务不走线程池）。
+pub fn worker_threads(task_count: usize) -> usize {
+    if task_count <= 1 {
+        return 1;
+    }
+    let env = std::env::var("ISLAND_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0);
+    env.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    })
+    .clamp(1, task_count)
+}
+
 /// 用不同种子跑多局，返回终局分列表（用于分布统计）。
+///
+/// 各局互相独立、结果只由种子与策略决定；按种子顺序分块并行（`std::thread`
+/// 标准库实现，保持零外部依赖），按原顺序汇总，与串行结果逐位一致。
 pub fn run_many(
     base: IslandConfig,
     policy: &dyn DecisionPolicy,
     seeds: &[u64],
 ) -> IslandResult<Vec<RunResult>> {
+    let threads = worker_threads(seeds.len());
+    if threads <= 1 {
+        let mut out = Vec::with_capacity(seeds.len());
+        for &seed in seeds {
+            let mut cfg = base;
+            cfg.seed = seed;
+            let (r, _) = run_game(cfg, policy)?;
+            out.push(r);
+        }
+        return Ok(out);
+    }
+    let chunk_size = seeds.len().div_ceil(threads);
+    let parts: Vec<IslandResult<Vec<RunResult>>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = seeds
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || -> IslandResult<Vec<RunResult>> {
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for &seed in chunk {
+                        let mut cfg = base;
+                        cfg.seed = seed;
+                        let (r, _) = run_game(cfg, policy)?;
+                        out.push(r);
+                    }
+                    Ok(out)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or(Err(IslandError::Overflow)))
+            .collect()
+    });
     let mut out = Vec::with_capacity(seeds.len());
-    for &seed in seeds {
-        let mut cfg = base;
-        cfg.seed = seed;
-        let (r, _) = run_game(cfg, policy)?;
-        out.push(r);
+    for part in parts {
+        out.extend(part?);
     }
     Ok(out)
 }
@@ -406,6 +526,43 @@ mod tests {
     }
 
     #[test]
+    fn tucker_outing_uses_segmented_rewards() {
+        let mut g = IslandGame::new(IslandConfig::default()).unwrap();
+        g.turn = 20; // 第8–60回合窗口内
+        g.vital = 50;
+        let vital0_max = g.max_vital;
+        let sp0 = g.stats.skill_pt;
+        let stamina0 = g.stats.values[island_core::types::STAMINA];
+        // 第1段：回体20 + 体力上限+4 + 耐+35 + 技能Pt+3 + 发展Pt+80。
+        apply_action(&mut g, Action::TuckerOuting(1)).unwrap();
+        assert_eq!(g.max_vital, vital0_max + 4);
+        assert_eq!(g.vital, 70);
+        assert_eq!(g.stats.values[island_core::types::STAMINA], stamina0 + 35);
+        assert_eq!(g.stats.skill_pt, sp0 + 3);
+        assert_eq!(g.dev_pt[0], data::TUCKER_OUTING_DEVPT);
+        assert_eq!(g.tucker_outings, 1);
+    }
+
+    #[test]
+    fn tucker_outing_segment5_full_rewards() {
+        let mut g = IslandGame::new(IslandConfig::default()).unwrap();
+        g.turn = 59; // 索引59=第60回合（常规期，外出窗口内最后一年）；索引60起为资深合宿。
+        g.vital = 50;
+        g.tucker_outings = 4; // 前 4 段已完成，第 5 段才合法。
+        let sp0 = g.stats.skill_pt;
+        let power0 = g.stats.values[island_core::types::POWER];
+        // 第5段：回体30、力+30、技能Pt+3、发展Pt+80、得意率×2.2（+120）。
+        apply_action(&mut g, Action::TuckerOuting(5)).unwrap();
+        assert_eq!(g.vital, 80);
+        assert_eq!(g.stats.values[island_core::types::POWER], power0 + 30);
+        assert_eq!(g.stats.skill_pt, sp0 + 3);
+        assert_eq!(g.dev_pt[0], data::TUCKER_OUTING_DEVPT);
+        assert_eq!(g.tucker_outings, 5);
+        // 第5段临时得意率 +120 → 系数 2.2。
+        assert_eq!(g.tucker_affinity_bps, 22_000);
+    }
+
+    #[test]
     fn greedy_completes_one_game() {
         let cfg = IslandConfig {
             seed: 1,
@@ -414,5 +571,22 @@ mod tests {
         };
         let (r, _) = run_game(cfg, &island_core::search::GreedyPolicy).unwrap();
         assert!(r.final_score > 0);
+    }
+
+    #[test]
+    fn run_many_parallel_matches_sequential() {
+        let base = IslandConfig {
+            seed: 0,
+            ..Default::default()
+        };
+        let seeds = crn_seeds(777, 12);
+        let parallel = run_many(base, &island_core::search::GreedyPolicy, &seeds).unwrap();
+        assert_eq!(parallel.len(), seeds.len());
+        for (i, &seed) in seeds.iter().enumerate() {
+            let mut cfg = base;
+            cfg.seed = seed;
+            let (r, _) = run_game(cfg, &island_core::search::GreedyPolicy).unwrap();
+            assert_eq!(parallel[i], r);
+        }
     }
 }

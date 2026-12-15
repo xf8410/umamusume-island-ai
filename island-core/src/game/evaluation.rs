@@ -31,7 +31,7 @@ pub fn settle_evaluation(game: &mut IslandGame, phase: usize) -> IslandResult<Ev
     // 即时奖励：全属性 + 技能 Pt（属性奖励同样走 1200 分段换算与上限截断）。
     for (i, v) in game.stats.values.iter_mut().enumerate() {
         let cur = *v;
-        *v = cur + data::apply_stat_gain(cur, reward.all_stats, data::STAT_CAPS[i]);
+        *v = cur + data::apply_stat_gain(cur, reward.all_stats, game.stat_limits[i]);
     }
     game.stats.skill_pt = game.stats.skill_pt.saturating_add(reward.skill_pt);
     game.chairman_bond += reward.chairman_bond;
@@ -87,10 +87,12 @@ mod tests {
         let mut g = IslandGame::new(crate::config::IslandConfig::default()).unwrap();
         g.dev_pt[0] = 500; // 超过 400，溢出 100 → 第 1 期每 10Pt 回 1（上限 20）→ +10
         g.vital = 50;
+        let speed_before = g.stats.values[0];
+        let sp_before = g.stats.skill_pt;
         let grade = settle_evaluation(&mut g, 0).unwrap();
         assert_eq!(grade, EvaluationGrade::Great);
-        assert_eq!(g.stats.values[0], 10);
-        assert_eq!(g.stats.skill_pt, 60);
+        assert_eq!(g.stats.values[0], speed_before + 10);
+        assert_eq!(g.stats.skill_pt, sp_before + 60);
         assert_eq!(g.vital, 60);
         assert_eq!(g.current_plan, 1);
         assert_eq!(g.buff.train_upper_bps, 1000);

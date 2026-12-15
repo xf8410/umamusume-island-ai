@@ -52,6 +52,12 @@ pub enum IslandError {
     },
     /// 海之家阈值解析失败。
     InvalidThreshold,
+    /// 技能评分遇到未定义的适性值（合法范围 1..=8）。
+    InvalidAptitude(u8),
+    /// 配置的育成马 `card_id` 不在 CDN `card_data` 表中。
+    InvalidTrainee(u32),
+    /// 配置的支援卡 `card_id` 不在 CDN `support_card_data` 表中。
+    InvalidSupportCard(u32),
     /// 数值溢出（配置或计算超出 `i32` 可表示范围）。
     Overflow,
 }
@@ -71,6 +77,9 @@ impl core::fmt::Display for IslandError {
                 write!(f, "第 {} 期计划超预算：{used}/{budget} 格", phase + 1)
             }
             Self::InvalidThreshold => write!(f, "阈值非法"),
+            Self::InvalidAptitude(a) => write!(f, "适性值 {a} 非法（合法 1..=8）"),
+            Self::InvalidTrainee(id) => write!(f, "育成马 ID {id} 不存在"),
+            Self::InvalidSupportCard(id) => write!(f, "支援卡 ID {id} 不存在"),
             Self::Overflow => write!(f, "数值溢出"),
         }
     }

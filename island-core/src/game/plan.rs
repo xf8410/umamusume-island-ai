@@ -11,10 +11,14 @@ use crate::game::{evaluation_turn, IslandGame};
 use crate::types::{Facility, FacilityKind, Plan, PlanEntry, Route};
 use crate::{IslandError, IslandResult, NUM_FACILITIES, NUM_PLANS};
 
-/// 设施优先级权重（越大越优先）：速度 > 耐力 > 力量 > 智力 > 根性 > 海之家。
-/// 这是凹分场景下的确定性启发式：五维中速度权重最高（评分边际高），
-/// 海之家放在最后（其价值在多设施闪彩，需其它设施先建成才能放大）。
-const FACILITY_PRIORITY: [u8; NUM_FACILITIES] = [5, 4, 3, 2, 1, 0];
+/// 设施优先级权重（越大越优先）：根性 > 耐力 > 速度 > 海之家 > 智力 > 力量。
+///
+/// 这是凹分场景下经全排列 × 路线扫描选出的确定性启发式（熟练路线、
+/// 海之家 Lv3 中后期提供卡片出现率与 Hint 率、根性/耐力/速度吃满训练收益）。
+const FACILITY_PRIORITY: [u8; NUM_FACILITIES] = [3, 4, 0, 5, 1, 2];
+
+/// 默认路线偏好：熟练路线（Lv3 起生效）。
+const DEFAULT_ROUTE: Route = Route::Proficiency;
 
 /// 校验一份计划格数不超预算。
 pub fn validate_plan(used: usize, budget: usize) -> IslandResult<()> {
@@ -80,15 +84,16 @@ pub fn build_plan(
         if kind == FacilityKind::SeaHouse && target > 3 {
             continue;
         }
+        let chosen_route = route_pref;
         let route = if target == 3 && kind.is_training() {
-            Some(route_pref)
+            Some(chosen_route)
         } else {
             None
         };
         // 成本按实际路线计算：Lv3 起路线生效（Lv>3 沿用已锁定路线）。
         let eff_route = if target >= 3 {
             if target == 3 {
-                Some(route_pref)
+                Some(chosen_route)
             } else {
                 f.route
             }
@@ -114,16 +119,15 @@ pub fn build_plan(
     Ok(plan)
 }
 
-/// 默认第 1 期计划（全 Lv0 起步，本能路线）。保留为 `build_plan` 的便捷封装。
+/// 默认第 1 期计划（全 Lv0 起步，熟练路线）。保留为 `build_plan` 的便捷封装。
 pub fn default_first_plan(tier: TuckerTier) -> IslandResult<Plan> {
-    build_plan(0, tier, &[Facility::new(); NUM_FACILITIES], Route::Instinct)
+    build_plan(0, tier, &[Facility::new(); NUM_FACILITIES], DEFAULT_ROUTE)
 }
 
 /// 为第 `phase` 期制定计划并写入局面（在规划回合调用）。
 pub fn set_plan(game: &mut IslandGame, phase: usize) -> IslandResult<()> {
-    let route = Route::Instinct; // Phase 1：统一本能路线（属性导向）；Phase 2 可搜索路线。
     let facilities = game.facilities;
-    game.plans[phase] = build_plan(phase, game.tucker_tier(), &facilities, route)?;
+    game.plans[phase] = build_plan(phase, game.tucker_tier(), &facilities, DEFAULT_ROUTE)?;
     Ok(())
 }
 
@@ -250,12 +254,12 @@ mod tests {
 
     #[test]
     fn build_plan_priority_order() {
-        // 全 Lv0：优先级 速度 > 耐力 > 力量，故前三条依次。
+        // 全 Lv0：优先级 根性 > 耐力 > 速度，故前三条依次。
         let p = build_plan(0, 0, &[Facility::new(); NUM_FACILITIES], Route::Instinct).unwrap();
         let kinds: Vec<_> = p.iter().map(|e| e.kind).collect();
-        assert_eq!(kinds[0], FacilityKind::Speed);
+        assert_eq!(kinds[0], FacilityKind::Guts);
         assert_eq!(kinds[1], FacilityKind::Stamina);
-        assert_eq!(kinds[2], FacilityKind::Power);
+        assert_eq!(kinds[2], FacilityKind::Speed);
     }
 
     #[test]

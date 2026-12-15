@@ -37,24 +37,45 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|a| a == "--trace-file")
         .and_then(|i| args.get(i + 1))
         .map(String::as_str);
+    let deck = args
+        .iter()
+        .position(|a| a == "--deck")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| parse_deck(s))
+        .transpose()?;
+    let trainee = args
+        .iter()
+        .position(|a| a == "--trainee")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse::<u32>().ok());
 
     let policy = PolicyKind::parse(policy_name)?;
-    let cfg = IslandConfig {
+    let mut cfg = IslandConfig {
         seed,
         ..Default::default()
     };
+    if let Some(ids) = deck {
+        cfg.deck_ids = ids;
+    }
+    if let Some(id) = trainee {
+        cfg.trainee_card_id = id;
+    }
 
     match cmd {
         "run" => {
             let (result, stats) = run_game(cfg, policy.build())?;
             println!("=== 单局结果 ===");
             println!("策略: {} | 种子: {}", policy.name(), seed);
-            println!("终局官方分: {}", result.final_score);
+            println!("终局评价点: {}", result.final_score);
             println!(
-                "原始分: {} | 结局: {} 大好评",
+                "原始评价点（未含结局加成）: {} | 属性分 {} + PT折算分 {} + 技能分 {} | 结局: {} 大好评",
                 result.raw_score,
+                result.attribute_score,
+                result.pt_score,
+                result.skill_score,
                 result.grades.iter().filter(|g| g.is_great()).count()
             );
+            println!("折算总PT（含Hint）: {}", result.total_pt);
             println!(
                 "五维: 速{} 耐{} 力{} 根{} 智{} | 技能Pt {}",
                 result.stats.values[0],
@@ -116,7 +137,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "--help" | "help" => {
             println!(
-                "用法: island [run|batch|trace] [--policy random|greedy|refined|race] [--seed N] [--games N] [--trace-file PATH]"
+                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID]"
             );
         }
         other => {
@@ -124,4 +145,25 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+/// 解析 `--deck` 的 6 个逗号分隔卡号。
+fn parse_deck(s: &str) -> Result<[u32; island_core::NUM_CARDS], Box<dyn std::error::Error>> {
+    let ids: Vec<u32> = s
+        .split(',')
+        .map(|part| part.trim().parse::<u32>())
+        .collect::<Result<_, _>>()?;
+    if ids.len() != island_core::NUM_CARDS {
+        return Err(format!(
+            "--deck 需要 {} 个卡号，实际 {}",
+            island_core::NUM_CARDS,
+            ids.len()
+        )
+        .into());
+    }
+    let mut out = [0u32; island_core::NUM_CARDS];
+    for (slot, id) in ids.into_iter().enumerate() {
+        out[slot] = id;
+    }
+    Ok(out)
 }
