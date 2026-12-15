@@ -1,0 +1,14 @@
+[package]
+name = "island-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "island-tools"
+path = "src/main.rs"
+
+[dependencies]
+island-core.workspace = true
+island-sim.workspace = true
+island-ai.workspace = true

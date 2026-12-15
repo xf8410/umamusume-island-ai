@@ -1,0 +1,8 @@
+[package]
+name = "island-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+island-core.workspace = true

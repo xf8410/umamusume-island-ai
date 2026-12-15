@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "island-core",
+    "island-sim",
+    "island-ai",
+    "island-cli",
+    "island-tools",
+    "island-launcher",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "CC-BY-NC-SA-4.0"
+authors = ["umamusume-island-ai contributors"]
+
+# 本仓坚持零外部依赖：纯 std 实现，保证 `cargo test --offline` 可复现。
+[workspace.dependencies]
+island-core = { path = "island-core" }
+island-sim = { path = "island-sim" }
+island-ai = { path = "island-ai" }

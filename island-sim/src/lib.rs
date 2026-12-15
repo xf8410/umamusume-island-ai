@@ -1,0 +1,290 @@
+//! 离线模拟器：驱动 `IslandGame` 走完 78 回合，应用动作结算并汇总终局结果。
+
+use island_core::config::IslandConfig;
+use island_core::data::{self, BPS_ONE};
+use island_core::game::action::legal_actions;
+use island_core::game::camp;
+use island_core::game::evaluation;
+use island_core::game::plan;
+use island_core::game::scoring;
+use island_core::game::{evaluation_turn, IslandGame};
+use island_core::rng::seed_at;
+use island_core::search::DecisionPolicy;
+use island_core::types::{Action, FacilityKind, GamePhase, RunResult, Stage, TuckerAffinitySource};
+use island_core::{IslandError, IslandResult, MAX_TURN};
+
+/// 跑一局的统计。
+#[derive(Clone, Debug, Default)]
+pub struct SimStats {
+    /// 执行的动作数。
+    pub actions: u32,
+    /// 普通训练次数。
+    pub trains: u32,
+    /// 岛训次数。
+    pub island_trains: u32,
+    /// 合宿训练次数。
+    pub camp_trains: u32,
+}
+
+fn add_devpt(game: &mut IslandGame, pt: i32) {
+    let phase = game.current_plan.min(4);
+    if let Some(v) = game.dev_pt.get_mut(phase) {
+        *v = v.saturating_add(pt);
+    }
+}
+
+/// 普通训练失败率（万分比）：基础 5%，干劲每降 1 级 +3%，低体力 +15%。
+/// 消费 RNG 使不同种子产生不同轨迹（CRN 配对消方差的前提）。
+fn training_fail_bps(game: &IslandGame) -> u32 {
+    let motivation_penalty = (5 - game.motivation).max(0) as u32 * 300;
+    let low_vital = if game.vital < 20 { 1500 } else { 0 };
+    500 + motivation_penalty + low_vital
+}
+
+/// 应用一个动作到局面（含物理结算）。
+pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
+    let legal = legal_actions(game)?;
+    if !legal.contains(&action) {
+        return Err(IslandError::NoLegalAction(game.turn));
+    }
+    let buff_bps = game.buff.devpt_bps;
+    match action {
+        Action::Train(stat) => {
+            let mut gain = island_core::game::train::normal_train_gain(
+                &game.facilities,
+                game.train_levels[stat],
+                stat,
+                game.buff.train_upper_bps,
+            )?;
+            let failed = game.rng.chance_bps(training_fail_bps(game));
+            if failed {
+                // 失败：属性收益减半、不计升级次数。
+                for v in gain.values.iter_mut() {
+                    *v /= 2;
+                }
+                gain.skill_pt /= 2;
+            } else {
+                game.train_successes[stat] += 1;
+                if game.train_successes[stat] >= 4 {
+                    game.train_successes[stat] = 0;
+                    game.train_levels[stat] = (game.train_levels[stat] + 1).min(5);
+                }
+            }
+            game.stats += &gain;
+            game.vital = (game.vital - 10).max(0);
+            let pt =
+                data::devpt_training(4, buff_bps, game.cards.iter().any(|c| c.friendship >= 80));
+            add_devpt(game, pt);
+            if game.config.has_tucker() {
+                game.tucker_affinity_bps = island_core::game::train::combine_tucker_affinity(
+                    game.tucker_affinity_bps,
+                    TuckerAffinitySource::SameSlot,
+                );
+            }
+        }
+        Action::IslandTrain => {
+            if game.tickets == 0 {
+                return Err(IslandError::NoTicket);
+            }
+            game.tickets -= 1;
+            let house_level = game.facilities[FacilityKind::SeaHouse.index()].level;
+            let house_bps = data::sea_house_effect(house_level)?.island_all_bps;
+            let ctx = island_core::game::train::IslandTrainContext {
+                outdoor_cards_per_station: [1; 5],
+                house_cards: 1,
+                outdoor_flash: [false; 5],
+                outdoor_pj: 0,
+                outdoor_friendship: false,
+            };
+            let gain = island_core::game::train::island_train_gain(
+                &game.facilities,
+                house_level,
+                house_bps,
+                &ctx,
+            )?;
+            game.stats += &gain;
+            island_core::game::train::island_train_bond_gain(&mut game.cards);
+            let pt = data::devpt_island_train(6, buff_bps, false);
+            add_devpt(game, pt);
+            game.island_train_count += 1;
+            if game.config.has_tucker() {
+                game.tucker_affinity_bps = island_core::game::train::combine_tucker_affinity(
+                    game.tucker_affinity_bps,
+                    TuckerAffinitySource::IslandTrainPresent,
+                );
+            }
+        }
+        Action::CampTrain(stat) => {
+            let kind = FacilityKind::from_index(stat)?;
+            camp::validate_camp_target(kind)?;
+            let (gain, vital_delta) = camp::camp_train_gain(&game.facilities, kind, 0, BPS_ONE)?;
+            game.stats += &gain;
+            game.vital = (game.vital + vital_delta).max(0).min(game.max_vital);
+            let pt = data::devpt_training(4, buff_bps, false);
+            add_devpt(game, pt);
+        }
+        Action::Rest => {
+            let (vital, mot) = if game.phase.is_camp() {
+                (camp::CAMP_REST_VITAL, camp::CAMP_REST_MOTIVATION)
+            } else {
+                (20, 1)
+            };
+            game.vital = (game.vital + vital).min(game.max_vital);
+            game.motivation = (game.motivation + mot).min(5);
+        }
+        Action::TargetRace | Action::OptionalRace => {
+            let target = matches!(action, Action::TargetRace)
+                || data::sea_house_effect(game.facilities[FacilityKind::SeaHouse.index()].level)?
+                    .non_target_as_target;
+            let pt = data::devpt_race(target, buff_bps);
+            add_devpt(game, pt);
+            game.vital = (game.vital - 15).max(0);
+        }
+        Action::TuckerOuting(n) => {
+            game.tucker_outings = n.max(game.tucker_outings);
+            if (8..=60).contains(&game.turn) {
+                add_devpt(game, data::TUCKER_OUTING_DEVPT);
+            }
+            game.vital = (game.vital + 30).min(game.max_vital);
+            game.tucker_affinity_bps = island_core::game::train::combine_tucker_affinity(
+                game.tucker_affinity_bps,
+                TuckerAffinitySource::Outing(n),
+            );
+        }
+        Action::EventUp | Action::EventDown => {
+            let delta = if matches!(action, Action::EventUp) {
+                5
+            } else {
+                3
+            };
+            game.stats.add(0, delta)?;
+        }
+    }
+    Ok(())
+}
+
+/// 回合末结算：阈值发券 + 评价会。
+fn end_turn_settlement(game: &mut IslandGame) -> IslandResult<()> {
+    if game.phase == GamePhase::Regular && game.turn <= 59 {
+        plan::settle_thresholds(game)?;
+    }
+    if let Some(phase) = evaluation_turn(game.turn) {
+        evaluation::settle_evaluation(game, phase)?;
+    }
+    Ok(())
+}
+
+/// 跑完一局。`policy` 决定每回合动作。
+pub fn run_game(
+    config: IslandConfig,
+    policy: &dyn DecisionPolicy,
+) -> IslandResult<(RunResult, SimStats)> {
+    let mut game = IslandGame::new(config)?;
+    let mut stats = SimStats::default();
+
+    loop {
+        // 走完当前回合的五个阶段；Train 阶段执行决策。
+        while game.stage != Stage::End {
+            if game.stage == Stage::Train {
+                let action = policy.decide(&game)?;
+                apply_action(&mut game, action)?;
+                stats.actions += 1;
+                match action {
+                    Action::IslandTrain => stats.island_trains += 1,
+                    Action::CampTrain(_) => stats.camp_trains += 1,
+                    Action::Train(_) => stats.trains += 1,
+                    _ => {}
+                }
+            }
+            game.advance_stage()?;
+        }
+        // End 阶段：结算。
+        end_turn_settlement(&mut game)?;
+        // 末回合直接结束，避免再推进回合陷入死循环。
+        if game.turn >= MAX_TURN {
+            break;
+        }
+        // End -> 下一回合 Begin。
+        game.advance_stage()?;
+    }
+
+    let result = scoring::summarize(&game)?;
+    Ok((result, stats))
+}
+
+/// 用不同种子跑多局，返回终局分列表（用于分布统计）。
+pub fn run_many(
+    base: IslandConfig,
+    policy: &dyn DecisionPolicy,
+    seeds: &[u64],
+) -> IslandResult<Vec<RunResult>> {
+    let mut out = Vec::with_capacity(seeds.len());
+    for &seed in seeds {
+        let mut cfg = base;
+        cfg.seed = seed;
+        let (r, _) = run_game(cfg, policy)?;
+        out.push(r);
+    }
+    Ok(out)
+}
+
+/// 派生一组 CRN 配对种子（所有动作共享同一主种子派生的槽位）。
+pub fn crn_seeds(master: u64, count: usize) -> Vec<u64> {
+    (0..count).map(|i| seed_at(master, i as u64)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_one_game_completes() {
+        let cfg = IslandConfig {
+            seed: 1,
+            search_n: 0,
+            ..Default::default()
+        };
+        let (result, stats) = run_game(cfg, &island_core::search::GreedyPolicy).unwrap();
+        assert!(result.final_score > 0);
+        assert!(stats.actions > 0);
+        assert_eq!(result.grades.len(), 5);
+    }
+
+    #[test]
+    fn run_is_deterministic() {
+        let cfg = IslandConfig {
+            seed: 42,
+            ..Default::default()
+        };
+        let (a, _) = run_game(cfg, &island_core::search::GreedyPolicy).unwrap();
+        let (b, _) = run_game(cfg, &island_core::search::GreedyPolicy).unwrap();
+        assert_eq!(a.final_score, b.final_score);
+    }
+
+    #[test]
+    fn crn_seeds_deterministic() {
+        assert_eq!(crn_seeds(7, 5), crn_seeds(7, 5));
+        assert_ne!(crn_seeds(7, 5), crn_seeds(8, 5));
+    }
+
+    #[test]
+    fn random_policy_also_completes() {
+        let cfg = IslandConfig {
+            seed: 3,
+            ..Default::default()
+        };
+        let (r, _) = run_game(cfg, &island_core::search::RandomPolicy).unwrap();
+        assert!(r.final_score > 0);
+    }
+
+    #[test]
+    fn greedy_completes_one_game() {
+        let cfg = IslandConfig {
+            seed: 1,
+            search_n: 0,
+            ..Default::default()
+        };
+        let (r, _) = run_game(cfg, &island_core::search::GreedyPolicy).unwrap();
+        assert!(r.final_score > 0);
+    }
+}

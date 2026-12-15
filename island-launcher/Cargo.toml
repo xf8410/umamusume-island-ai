@@ -1,0 +1,12 @@
+[package]
+name = "island-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "island-ai-launcher"
+path = "src/main.rs"
+
+[dependencies]
+island-core.workspace = true
