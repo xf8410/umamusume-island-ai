@@ -469,10 +469,193 @@ pub fn failure_rate_percent(k: u32, vital: i32) -> i32 {
 
 /// 按训练项目与等级查失败率显示值（合宿用 Lv5 系数；岛训恒 0）。
 pub fn failure_rate_percent_for(stat: usize, level: u8, vital: i32) -> IslandResult<i32> {
+    let k = failure_rate_k(stat, level)?;
+    Ok(failure_rate_percent(k, vital))
+}
+
+/// 取 master `single_mode_training.failure_rate` 系数 k。
+pub fn failure_rate_k(stat: usize, level: u8) -> IslandResult<u32> {
     let row = FAILURE_RATE_K.get(stat).ok_or(IslandError::Overflow)?;
     let idx = usize::from(level.clamp(1, 5) - 1);
-    let k = *row.get(idx).ok_or(IslandError::Overflow)?;
-    Ok(failure_rate_percent(k, vital))
+    row.get(idx).copied().ok_or(IslandError::Overflow)
+}
+
+/// 失败率显示值（含支援卡失败率降低减免，`jp-failure-preview-v2` 完整公式）。
+///
+/// `reductions` 为每张参与卡各自的降低百分点（type27），逐项相乘后向上取整。
+pub fn failure_rate_percent_with_reductions(k: u32, vital: i32, reductions: &[i32]) -> i32 {
+    let v = vital.max(0);
+    let mut num: i64 = if (v as i64) * 10 < i64::from(k) {
+        ((100 - v) as i64 * (i64::from(k) - 10 * v as i64)).clamp(0, 99 * 400)
+    } else {
+        0
+    };
+    let mut den: i64 = 400;
+    for &r in reductions {
+        if r > 0 {
+            num *= (100 - r.clamp(0, 100)) as i64;
+            den *= 100;
+        }
+    }
+    let rate = (num + den - 1) / den;
+    (rate as i32).clamp(0, 100)
+}
+
+// ---- 支援卡模板（代表卡组，Lv50 / 满破，取自 Android master） ----
+
+/// 支援卡效果模板。
+///
+/// 数值来自 `support_card_effect_table`（Lv50 取值）+ `support_card_unique_effect`
+/// （固有 101 的羁绊≥80 条件段）。`stat_bonus` 下标同五维（速/耐/力/根/智）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardTemplate {
+    /// 卡号（master `support_card_data.id`）。
+    pub card_id: u32,
+    /// 初始羁绊（type14）。
+    pub initial_bond: i32,
+    /// 友情加成（type1，百分比）。
+    pub friendship_bonus: i32,
+    /// 羁绊≥80 时额外友情加成（固有 101）。
+    pub bond_friendship_bonus: i32,
+    /// 干劲效果（type2，百分比）。
+    pub motivation_bonus: i32,
+    /// 训练加成（type8，百分比）。
+    pub training_bonus: i32,
+    /// 羁绊≥80 时额外训练加成（固有 101）。
+    pub bond_training_bonus: i32,
+    /// 五维基础加成（type3..7）。
+    pub stat_bonus: [i32; 5],
+    /// 羁绊≥80 时额外五维加成（固有 101）。
+    pub bond_stat_bonus: [i32; 5],
+    /// 技能 Pt 加成（type30）。
+    pub skill_pt_bonus: i32,
+    /// 羁绊≥80 时额外技能 Pt 加成（固有 101）。
+    pub bond_skill_pt_bonus: i32,
+    /// 智力回复（type31，仅友情训练生效）。
+    pub wisdom_recovery: i32,
+    /// 失败率降低（type27，百分点）。
+    pub failure_reduction: i32,
+    /// 体力消耗降低（type28，百分比）。
+    pub vital_reduction: i32,
+}
+
+/// 6 张代表卡模板（速/耐/力/根/智 SSR + 塔克 30257）。
+pub const CARD_TEMPLATES: [CardTemplate; 6] = [
+    // 速度 SSR 30326
+    CardTemplate {
+        card_id: 30326,
+        initial_bond: 30,
+        friendship_bonus: 35,
+        bond_friendship_bonus: 0,
+        motivation_bonus: 50,
+        training_bonus: 20,
+        bond_training_bonus: 5,
+        stat_bonus: [0, 0, 1, 0, 0],
+        bond_stat_bonus: [1, 0, 0, 0, 0],
+        skill_pt_bonus: 2,
+        bond_skill_pt_bonus: 0,
+        wisdom_recovery: 0,
+        failure_reduction: 0,
+        vital_reduction: 0,
+    },
+    // 耐力 SSR 30300
+    CardTemplate {
+        card_id: 30300,
+        initial_bond: 35,
+        friendship_bonus: 30,
+        bond_friendship_bonus: 0,
+        motivation_bonus: 30,
+        training_bonus: 20,
+        bond_training_bonus: 5,
+        stat_bonus: [0, 0, 0, 1, 0],
+        bond_stat_bonus: [0, 0, 0, 1, 0],
+        skill_pt_bonus: 2,
+        bond_skill_pt_bonus: 0,
+        wisdom_recovery: 0,
+        failure_reduction: 0,
+        vital_reduction: 0,
+    },
+    // 力量 SSR 30301
+    CardTemplate {
+        card_id: 30301,
+        initial_bond: 30,
+        friendship_bonus: 25,
+        bond_friendship_bonus: 0,
+        motivation_bonus: 40,
+        training_bonus: 20,
+        bond_training_bonus: 5,
+        stat_bonus: [0, 0, 1, 0, 0],
+        bond_stat_bonus: [0, 0, 1, 0, 0],
+        skill_pt_bonus: 2,
+        bond_skill_pt_bonus: 0,
+        wisdom_recovery: 0,
+        failure_reduction: 0,
+        vital_reduction: 0,
+    },
+    // 根性 SSR 30325
+    CardTemplate {
+        card_id: 30325,
+        initial_bond: 30,
+        friendship_bonus: 30,
+        bond_friendship_bonus: 0,
+        motivation_bonus: 30,
+        training_bonus: 20,
+        bond_training_bonus: 0,
+        stat_bonus: [2, 0, 1, 0, 0],
+        bond_stat_bonus: [0, 0, 0, 0, 0],
+        skill_pt_bonus: 0,
+        bond_skill_pt_bonus: 2,
+        wisdom_recovery: 0,
+        failure_reduction: 0,
+        vital_reduction: 0,
+    },
+    // 智力 SSR 30320
+    CardTemplate {
+        card_id: 30320,
+        initial_bond: 30,
+        friendship_bonus: 30,
+        bond_friendship_bonus: 10,
+        motivation_bonus: 30,
+        training_bonus: 20,
+        bond_training_bonus: 0,
+        stat_bonus: [0, 0, 0, 0, 2],
+        bond_stat_bonus: [0, 0, 0, 0, 1],
+        skill_pt_bonus: 1,
+        bond_skill_pt_bonus: 0,
+        wisdom_recovery: 5,
+        failure_reduction: 0,
+        vital_reduction: 0,
+    },
+    // 友人卡 塔克 30257
+    CardTemplate {
+        card_id: 30257,
+        initial_bond: 25,
+        friendship_bonus: 0,
+        bond_friendship_bonus: 0,
+        motivation_bonus: 30,
+        training_bonus: 10,
+        bond_training_bonus: 0,
+        stat_bonus: [0, 1, 0, 1, 0],
+        bond_stat_bonus: [0, 0, 0, 0, 0],
+        skill_pt_bonus: 0,
+        bond_skill_pt_bonus: 0,
+        wisdom_recovery: 0,
+        failure_reduction: 20,
+        vital_reduction: 20,
+    },
+];
+
+/// 取某类支援卡的模板。
+pub fn card_template(kind: CardKind) -> &'static CardTemplate {
+    let idx = match kind {
+        CardKind::Speed => 0,
+        CardKind::Stamina => 1,
+        CardKind::Power => 2,
+        CardKind::Guts => 3,
+        CardKind::Wisdom => 4,
+        CardKind::Tucker => 5,
+    };
+    &CARD_TEMPLATES[idx]
 }
 
 // ---- 岛训练固定基础值 ----

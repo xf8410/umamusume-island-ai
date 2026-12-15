@@ -33,10 +33,11 @@ fn add_devpt(game: &mut IslandGame, pt: i32) {
     }
 }
 
-/// 普通训练失败率（万分比）：改用 master 系数与 `jp-failure-preview-v2` 公式。
-/// 旧实现（固定 5% + 干劲/低体力惩罚）为占位口径，已被实包证据替代。
+/// 普通训练失败率（万分比）：master 系数 + `jp-failure-preview-v2` + 参与卡失败率降低。
 fn training_fail_bps(game: &IslandGame, stat: usize, level: u8) -> u32 {
-    let pct = data::failure_rate_percent_for(stat, level, game.vital).unwrap_or(0);
+    let mods = island_core::game::train::card_training_mods(&game.cards, stat);
+    let k = data::failure_rate_k(stat, level).unwrap_or(0);
+    let pct = data::failure_rate_percent_with_reductions(k, game.vital, mods.reductions());
     (pct.max(0) as u32) * 100
 }
 
@@ -60,14 +61,22 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
     match action {
         Action::Train(stat) => {
             let level = game.train_levels[stat];
+            let mods = island_core::game::train::card_training_mods(&game.cards, stat);
+            // 单个训练槽总人数上限 5：参与支援卡优先，其余由 PJ 成员补足。
+            let guests = (5 - mods.supporters)
+                .max(0)
+                .min(game.pj_members.min(i32::MAX as usize) as i32);
             let (mut gain, vital_delta) = island_core::game::train::normal_train_gain(
                 level,
                 stat,
                 game.buff.train_upper_bps,
+                game.motivation,
+                &game.cards,
+                guests,
             )?;
             let failed = game.rng.chance_bps(training_fail_bps(game, stat, level));
             if failed {
-                // 失败：属性收益减半、不计升级次数。
+                // 失败：属性收益减半、不计升级次数与羁绊。
                 for v in gain.values.iter_mut() {
                     *v /= 2;
                 }
@@ -78,11 +87,12 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
                     game.train_successes[stat] = 0;
                     game.train_levels[stat] = (game.train_levels[stat] + 1).min(5);
                 }
+                island_core::game::train::normal_train_bond_gain(&mut game.cards, stat);
             }
             apply_gain(game, &gain);
             game.vital = (game.vital + vital_delta).clamp(0, game.max_vital);
-            let pt =
-                data::devpt_training(4, buff_bps, game.cards.iter().any(|c| c.friendship >= 80));
+            let people = mods.supporters + guests;
+            let pt = data::devpt_training(people, buff_bps, mods.friendship_eligible);
             add_devpt(game, pt);
             if game.config.has_tucker() {
                 game.tucker_affinity_bps = island_core::game::train::combine_tucker_affinity(

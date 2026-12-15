@@ -107,6 +107,8 @@ impl IslandGame {
             } else {
                 card.kind = CardKind::Wisdom;
             }
+            // 初始羁绊取卡模板的 type14（master Lv50 值）。
+            card.friendship = crate::data::card_template(card.kind).initial_bond;
         }
         let mut game = Self {
             turn: 0,
