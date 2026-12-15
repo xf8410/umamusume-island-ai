@@ -11,6 +11,17 @@ pub trait DecisionPolicy {
     fn decide(&self, game: &IslandGame) -> IslandResult<Action>;
     /// 策略名。
     fn name(&self) -> &'static str;
+    /// 对已选动作给出人类可读理由（用于复盘轨迹；默认实现给通用描述）。
+    fn explain(&self, game: &IslandGame, action: Action) -> String {
+        format!(
+            "{}（回合{}·{:?}·体力{}·券{}）",
+            action.label(),
+            game.turn + 1,
+            game.phase,
+            game.vital,
+            game.tickets
+        )
+    }
 }
 
 /// 随机 baseline：在合法动作中均匀随机选取。

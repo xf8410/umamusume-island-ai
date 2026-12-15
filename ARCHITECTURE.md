@@ -67,23 +67,24 @@ island-sim   ←  island-tools   （工具跑批 / 复盘）
 ## 3. 各 crate 职责与关键模块落点
 
 ### island-core（机制 / 数据 / 决策核心）
-- **状态**：`GameState`（78 回合状态、五维属性、体力 / 干劲、券数、设施等级、发展 Pt、PJ 成员、评价会增益等）。
-- **数据表**：`data/`（设施效果表、发展 Pt 公式、评价会奖励表、岛合宿基础值表、塔克得意率表、链接角色技能表）——以 `const` 数组 / 查表函数实现。
-- **纯函数模块**：
-  - `mechanism::construction`（建设计划排队、预算格、阈值结算）
-  - `mechanism::tickets`（发券、不叠加、清零、赠送）
-  - `mechanism::island_train`（SS 六站位、双层封顶 100、卡面折算）
-  - `mechanism::camp`（岛合宿训练、有效 Lv5）
-  - `mechanism::evaluation`（大好评 / 好评判定、奖励、持续增益）
-  - `mechanism::events`（固定事件、结局）
-- **状态机**：`advance_turn(state, action, rng) -> Result<...>`，显式推进一回合。
-- **接口**：`DecisionPolicy` trait（供 `island-ai` 实现）、`LeafEvaluator` trait（供搜索叶估，见 roadmap）。
+- **状态**：`types::IslandGame`（78 回合状态、五维属性、体力 / 干劲、券数、设施等级、发展 Pt、PJ 成员、评价会增益等）；`game::phase_for_turn` 推导大阶段。
+- **数据表**：`data.rs`（设施效果表、发展 Pt 公式、评价会奖励表、岛合宿基础值表、折算系数表、塔克得意率表、链接角色技能表）——以 `const` 数组 / 查表函数实现。
+- **纯函数模块**（均在 `src/game/`）：
+  - `plan.rs`（目标驱动建设计划、预算格、阈值逐步结算、`plan_progress`）
+  - `ticket.rs`（用券时机：清零倒计时 / 阈值覆盖 / 攒券成熟度判据）
+  - `train.rs` + `stationing.rs`（SS 六站位贪心、双层封顶 100、卡面折算）
+  - `camp.rs`（岛合宿训练、有效 Lv5）
+  - `evaluation.rs`（大好评 / 好评判定、奖励、持续增益）
+  - `scoring.rs`（凸评分 `status_point`、结局加成、终局汇总）
+  - `action.rs`（按阶段 / 持券 / 合宿生成合法动作）
+- **状态机**：`IslandGame::advance_stage` 显式推进五阶段 + 回合末结算（由 `island-sim` 编排）。
+- **接口**：`search::DecisionPolicy` trait（含 `explain`，供 `island-ai` 实现）、`LeafEvaluator` trait（Phase 2 叶估，见 roadmap）；`stats.rs`（`ucvar_alpha` / `paired_diff_stats` / `risk_objective`，Phase 2 D-ARC 复用）；`trace.rs`（决策轨迹 + 零依赖 JSONL）。
 
 ### island-sim（离线模拟基线）
-- `run_one_game(policy, seed) -> Result<FinalScore>`：从开局跑到第 78 回合，输出终局评分。
-- `batch`：批量跑局（固定种子复现）。
-- `replay`：逐回合记录 / 回放（供 `island-tools` 复盘）。
-- 内含一个最简 baseline 策略（仅用于跑通状态机，不追求强度）。
+- `run_game(policy, seed) -> Result<(RunResult, SimStats)>`：从开局跑到第 78 回合，输出终局评分。
+- `run_game_with_trace`：跑局并记录逐回合决策轨迹。
+- `run_many` / `crn_seeds`：批量跑局与 CRN 配对种子派生。
+- 内含 `RandomPolicy` / `GreedyPolicy` baseline（规则全在 core，本 crate 只编排「选动作 + 推进状态」）。
 
 ### island-ai（在线 / 基线决策）
 - `baseline`：启发式决策（Phase 1 细化建设 / 岛训 / 用券时机）。

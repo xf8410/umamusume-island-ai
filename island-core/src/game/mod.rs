@@ -5,6 +5,8 @@ pub mod camp;
 pub mod evaluation;
 pub mod plan;
 pub mod scoring;
+pub mod stationing;
+pub mod ticket;
 pub mod train;
 
 use crate::config::IslandConfig;
@@ -41,6 +43,8 @@ pub struct IslandGame {
     pub plans: [Plan; NUM_PLANS],
     /// 当前所处规划期 `0..4`（超过第 4 期后保持 4）。
     pub current_plan: usize,
+    /// 各期已建成（生效）的计划条目数，防止跨阈值重复建设。
+    pub plan_progress: [usize; NUM_PLANS],
     /// 各期已累计发展 Pt（评价会后清零）。
     pub dev_pt: [i32; NUM_PLANS],
     /// 当前期已跨越的阈值档位（0=未跨, 1=前半, 2=满额）。
@@ -118,6 +122,7 @@ impl IslandGame {
             facilities: [Facility::new(); NUM_FACILITIES],
             plans: core::array::from_fn(|_| Plan::new()),
             current_plan: 0,
+            plan_progress: [0; NUM_PLANS],
             dev_pt: [0; NUM_PLANS],
             threshold_crossed: 0,
             tickets: 0,

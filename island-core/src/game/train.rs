@@ -8,7 +8,7 @@ use crate::{IslandError, IslandResult, NUM_STATS};
 pub const LAYER_CAP: i32 = 100;
 
 /// 岛训练的结算输入（站位信息由普通面板映射而来）。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IslandTrainContext {
     /// 每个设施位上的支援卡索引（屋外 5 位 + 海之家 1 位）。
     /// 每格最多若干人，这里以「是否有人站该位」的简化计数表示。
@@ -31,6 +31,20 @@ pub fn island_train_gain(
     house_level: u8,
     house_effect_bps: u32,
     ctx: &IslandTrainContext,
+) -> IslandResult<Stats> {
+    island_train_gain_with_bonus(facilities, house_level, house_effect_bps, ctx, &[0; 6])
+}
+
+/// 带卡词条折算的岛训练收益计算。
+///
+/// `card_bonus` 为各站位上支援卡词条按 `station_coeff` 折算后的属性/SP 贡献
+/// （下标 0..4 为五维，5 为技能 Pt），由 `stationing` 模块计算。
+pub fn island_train_gain_with_bonus(
+    facilities: &[crate::types::Facility; 6],
+    house_level: u8,
+    house_effect_bps: u32,
+    ctx: &IslandTrainContext,
+    card_bonus: &[i32; 6],
 ) -> IslandResult<Stats> {
     // ---- 下层 ----
     let mut lower = [0i32; 6];
@@ -67,11 +81,14 @@ pub fn island_train_gain(
                 base += eff.sub_attr;
             }
         }
+        // 卡词条按站位折算后的贡献（站位越匹配，折算越高）。
+        base += card_bonus[stat];
         // 人数倍率作用于下层基础值（屋外卡/海之家卡/屋外 PJ）。
         let scaled = base as i64 * i64::from(head_bps) / i64::from(BPS_ONE);
         *slot = (scaled as i32).min(LAYER_CAP);
     }
-    let sp_base = data::island_train_base(5)? + data::sea_house_effect(house_level)?.sp;
+    let sp_base =
+        data::island_train_base(5)? + data::sea_house_effect(house_level)?.sp + card_bonus[5];
     lower[5] = sp_base.min(LAYER_CAP);
 
     // ---- 上层：各设施岛训效果 + 海之家 + 多设施闪彩，再乘海之家闪彩人数系数 ----

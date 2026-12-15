@@ -2,7 +2,7 @@
 
 use island_ai::PolicyKind;
 use island_core::config::IslandConfig;
-use island_sim::{crn_seeds, run_game, run_many};
+use island_sim::{crn_seeds, run_game, run_game_with_trace, run_many};
 
 fn main() {
     if let Err(e) = real_main() {
@@ -32,6 +32,11 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|i| args.get(i + 1))
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(1);
+    let trace_file = args
+        .iter()
+        .position(|a| a == "--trace-file")
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str);
 
     let policy = PolicyKind::parse(policy_name)?;
     let cfg = IslandConfig {
@@ -93,8 +98,26 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
                 scores[n - 1]
             );
         }
+        "trace" => {
+            let (result, _, trace) = run_game_with_trace(cfg, policy.build())?;
+            eprintln!(
+                "轨迹: {} 条决策，终局分 {}",
+                trace.entries.len(),
+                result.final_score
+            );
+            let jsonl = trace.to_jsonl();
+            match trace_file {
+                Some(path) => {
+                    std::fs::write(path, &jsonl)?;
+                    eprintln!("已写入 {path}");
+                }
+                None => print!("{jsonl}"),
+            }
+        }
         "--help" | "help" => {
-            println!("用法: island [run|batch] [--policy random|greedy] [--seed N] [--games N]");
+            println!(
+                "用法: island [run|batch|trace] [--policy random|greedy|refined] [--seed N] [--games N] [--trace-file PATH]"
+            );
         }
         other => {
             return Err(format!("未知命令: {other}").into());

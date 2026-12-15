@@ -89,18 +89,11 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
             game.tickets -= 1;
             let house_level = game.facilities[FacilityKind::SeaHouse.index()].level;
             let house_bps = data::sea_house_effect(house_level)?.island_all_bps;
-            let ctx = island_core::game::train::IslandTrainContext {
-                outdoor_cards_per_station: [1; 5],
-                house_cards: 1,
-                outdoor_flash: [false; 5],
-                outdoor_pj: 0,
-                outdoor_friendship: false,
-            };
-            let gain = island_core::game::train::island_train_gain(
+            // Phase 1 C：按卡面折算系数求最优站位，再算岛训收益。
+            let (gain, _) = island_core::game::stationing::island_train_gain_optimized(
+                &game.cards,
                 &game.facilities,
-                house_level,
                 house_bps,
-                &ctx,
             )?;
             game.stats += &gain;
             island_core::game::train::island_train_bond_gain(&mut game.cards);
@@ -163,13 +156,17 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
     Ok(())
 }
 
-/// 回合末结算：阈值发券 + 评价会。
+/// 回合末结算：阈值发券 + 评价会 + 制定下一期计划。
 fn end_turn_settlement(game: &mut IslandGame) -> IslandResult<()> {
     if game.phase == GamePhase::Regular && game.turn <= 59 {
         plan::settle_thresholds(game)?;
     }
     if let Some(phase) = evaluation_turn(game.turn) {
         evaluation::settle_evaluation(game, phase)?;
+        // 第 2–5 期计划紧接评价会后制定，不占行动回合。
+        if phase + 1 < island_core::NUM_PLANS {
+            plan::set_plan(game, phase + 1)?;
+        }
     }
     Ok(())
 }
@@ -179,14 +176,45 @@ pub fn run_game(
     config: IslandConfig,
     policy: &dyn DecisionPolicy,
 ) -> IslandResult<(RunResult, SimStats)> {
+    run_game_impl(config, policy, None)
+}
+
+/// 跑一局并同时记录决策轨迹（供复盘）。
+pub fn run_game_with_trace(
+    config: IslandConfig,
+    policy: &dyn DecisionPolicy,
+) -> IslandResult<(RunResult, SimStats, island_core::trace::DecisionTrace)> {
+    let mut trace = island_core::trace::DecisionTrace::new(config.seed, policy.name());
+    let (result, stats) = run_game_impl(config, policy, Some(&mut trace))?;
+    trace.final_score = result.final_score;
+    trace.grades = result.grades;
+    Ok((result, stats, trace))
+}
+
+fn run_game_impl(
+    config: IslandConfig,
+    policy: &dyn DecisionPolicy,
+    mut trace: Option<&mut island_core::trace::DecisionTrace>,
+) -> IslandResult<(RunResult, SimStats)> {
     let mut game = IslandGame::new(config)?;
     let mut stats = SimStats::default();
 
     loop {
+        // 第 3 回合（索引 2）行动前制定第 1 期建设计划。
+        if let Some(phase) = plan::planning_turn(game.turn) {
+            plan::set_plan(&mut game, phase)?;
+        }
         // 走完当前回合的五个阶段；Train 阶段执行决策。
         while game.stage != Stage::End {
             if game.stage == Stage::Train {
                 let action = policy.decide(&game)?;
+                // 决策时快照状态并生成理由（在动作应用之前）。
+                if let Some(t) = trace.as_mut() {
+                    let reason = policy.explain(&game, action);
+                    t.push(island_core::trace::TraceEntry::from_game(
+                        &game, action, reason,
+                    ));
+                }
                 apply_action(&mut game, action)?;
                 stats.actions += 1;
                 match action {

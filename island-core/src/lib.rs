@@ -9,7 +9,9 @@ pub mod data;
 pub mod game;
 pub mod rng;
 pub mod search;
+pub mod stats;
 pub mod testing;
+pub mod trace;
 pub mod types;
 
 /// 剧本总回合数（回合索引 `0..=77`）。

@@ -76,6 +76,23 @@
 - **学术依据**：本阶段为工程细化，不引入新算法；其动机来自风险偏好决策——右尾（P95/P99）与均值需要分开优化，将在 Phase 2 用 D-ARC 实现。
 - **风险 / 止损**：若启发式在特定卡组崩塌，回退到 Phase 0 baseline，不阻塞后续架构。
 
+### 3.1 实施记录（已完成，提交 `Phase 1`）
+
+| 块 | 落点 | 结论 |
+| :--- | :--- | :--- |
+| A 建设规划启发式 | `game/plan.rs::build_plan` | 目标驱动排序（属性权重 × 当前等级）、每期每设施限升 1 级、用尽预算、Lv3 锁定路线。修正 Phase 0「从未制定计划」与「跨阈值重复建设」两个缺口（新增 `IslandGame::plan_progress`）。 |
+| B 用券时机判据 | `game/ticket.rs`、`search::RefinedPolicy` | 提供清零倒计时 / 阈值覆盖 / 攒券成熟度判据。见下方「诚实说明」。 |
+| C 岛训站位贪心 | `game/stationing.rs` | 按 `station_coeff` 折算系数把卡分配到最优设施位；`island_train_gain_with_bonus` 纳入卡词条折算。 |
+| D 决策轨迹复盘 | `trace.rs`、`island -- trace` | 逐回合动作 + 理由 + 状态快照，零依赖 JSONL 导出；`DecisionPolicy::explain` 可扩展理由。 |
+| E 统计口径铺路 | `stats.rs` | `quantile` / `mean` / `ucvar_alpha` / `paired_diff_stats` / `risk_objective`（J_λ），供 Phase 2 D-ARC 直接复用。 |
+
+**Gate 验收（100 局，seed 777）**：
+- 分数：均值 3792.7，P50 3795 / P95 3830（Phase 0 baseline 为 2464.5 / 2495）。A（规划真正生效）+ C（站位折算）贡献主要增益，P50/P95 均显著优于 baseline。
+- 轨迹：78 条决策，规则越界 0（无非法用券、无设施/券数越界）。
+- 全绿：`fmt --check`、`clippy -D warnings`、`test --release --offline`（82 项）、`rustdoc -D broken_intra_doc_links`。
+
+**诚实说明（用券时机）**：在当前岛训收益模型下，`RefinedPolicy` 与 `GreedyPolicy` 的终局分持平。原因是岛训券总数由阈值跨越决定（与策略无关），故用券次数恒定；而收益模型对用券早晚不敏感。`ticket.rs` 的判据与策略已就位并通过单测，作为 Phase 2 D-ARC 搜索可利用的接口，本阶段不虚报其单独收益。
+
 ---
 
 ## 4. Phase 2 — 移植 Race + CRN + D-ARC

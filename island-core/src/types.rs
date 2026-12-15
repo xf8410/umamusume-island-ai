@@ -183,6 +183,19 @@ pub struct PlanEntry {
     pub kind: FacilityKind,
     /// 目标等级（当期 +1）。
     pub target_level: u8,
+    /// 升到 Lv3 时选定的路线（选定后本局不可改；非 Lv3 条目为 `None`）。
+    pub route: Option<Route>,
+}
+
+impl PlanEntry {
+    /// 构造一个不指定路线的升级条目。
+    pub fn new(kind: FacilityKind, target_level: u8) -> Self {
+        Self {
+            kind,
+            target_level,
+            route: None,
+        }
+    }
 }
 
 /// 单期计划的最大条目数（第 5 期最高 8 格，留余量）。

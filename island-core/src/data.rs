@@ -352,7 +352,7 @@ pub fn island_train_base(stat: usize) -> IslandResult<i32> {
 
 // ---- 岛合宿基础值与体力 ----
 
-/// 岛合宿训练基础值。返回 (未建设施 [速,耐,力,根,智,SP], 已建设施, 体力变化)。
+/// 岛合宿训练基础值。返回（未建设施 `[速,耐,力,根,智,SP]`、已建设施、体力变化）。
 pub fn camp_base(kind: FacilityKind) -> IslandResult<([i32; 6], [i32; 6], i32)> {
     let v = match kind {
         FacilityKind::Speed => ([14, 0, 1, 0, 0, 8], [14, 1, 1, 1, 1, 8], -15),
