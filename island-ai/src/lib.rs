@@ -1,6 +1,8 @@
 //! 在线/基线决策装配层。
 //! Phase 0：random / greedy；Phase 1：refined（用券时机感知）；
-//! Phase 2+：在此接入 Race/CRN/D-ARC。
+//! Phase 2：race（1-ply Race + CRN + D-ARC，见 [`race`]）。
+
+pub mod race;
 
 use island_core::game::action::legal_actions;
 use island_core::game::ticket::{
@@ -10,6 +12,8 @@ use island_core::game::IslandGame;
 use island_core::search::{DecisionPolicy, GreedyPolicy, RandomPolicy};
 use island_core::types::Action;
 use island_core::{data, IslandError, IslandResult};
+use race::RacePolicy;
+use std::sync::OnceLock;
 
 /// 策略选择。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +24,8 @@ pub enum PolicyKind {
     Greedy,
     /// 细化策略（Phase 1）：用券时机感知。
     Refined,
+    /// 1-ply Race + CRN + D-ARC 搜索（Phase 2）。
+    Race,
 }
 
 impl PolicyKind {
@@ -29,6 +35,7 @@ impl PolicyKind {
             "random" => Ok(Self::Random),
             "greedy" | "" => Ok(Self::Greedy),
             "refined" => Ok(Self::Refined),
+            "race" => Ok(Self::Race),
             _ => Err(IslandError::NoLegalAction(0)),
         }
     }
@@ -39,6 +46,10 @@ impl PolicyKind {
             Self::Random => &RandomPolicy,
             Self::Greedy => &GreedyPolicy,
             Self::Refined => &RefinedPolicy,
+            Self::Race => {
+                static RACE: OnceLock<RacePolicy> = OnceLock::new();
+                RACE.get_or_init(RacePolicy::default)
+            }
         }
     }
 
@@ -48,6 +59,7 @@ impl PolicyKind {
             Self::Random => "random",
             Self::Greedy => "greedy",
             Self::Refined => "refined",
+            Self::Race => "race",
         }
     }
 }

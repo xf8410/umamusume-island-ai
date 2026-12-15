@@ -80,15 +80,18 @@ cargo run --release --offline --bin island -- run --policy refined --seed 777
 cargo run --release --offline --bin island -- trace --policy refined --seed 42
 cargo run --release --offline --bin island -- trace --policy refined --seed 42 --trace-file trace.jsonl
 
-# CRN 配对比较两种策略（greedy vs random）
-cargo run --release --offline --bin island-tools -- compare --games 100 --seed 777
+# CRN 配对比较两种策略（--a / --b 可指定任意策略）
+cargo run --release --offline --bin island-tools -- compare --a race --b greedy --games 100 --seed 777
+
+# Phase 2：1-ply Race + CRN + D-ARC 搜索策略
+cargo run --release --offline --bin island -- batch --policy race --games 100 --seed 777
 
 # 查看 CLI 帮助
 cargo run --release --offline --bin island -- --help
 ```
 
 CLI 能跑完整 78 回合并输出终局评分、五维、5 次评价会档位与分位数分布。
-`--policy` 支持 `greedy`（训练相对最弱属性）、`refined`（Phase 1 用券时机感知）与 `random`；
+`--policy` 支持 `greedy`（训练相对最弱属性）、`refined`（Phase 1 用券时机感知）、`race`（Phase 2：1-ply Race + CRN + D-ARC）与 `random`；
 `--seed` 控制确定性 RNG（同种子可复现）。`island-core::stats` 提供 `ucvar_alpha` 等风险统计供 Phase 2 复用。
 
 ## 6. 开发验收命令

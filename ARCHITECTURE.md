@@ -83,23 +83,21 @@ island-sim   ←  island-tools   （工具跑批 / 复盘）
 ### island-sim（离线模拟基线）
 - `run_game(policy, seed) -> Result<(RunResult, SimStats)>`：从开局跑到第 78 回合，输出终局评分。
 - `run_game_with_trace`：跑局并记录逐回合决策轨迹。
+- `rollout_from_state` / `rollout_after_action`：从任意中间局面克隆继续跑完（1-ply 搜索原语，同起点 clone 天然 CRN 配对）。
 - `run_many` / `crn_seeds`：批量跑局与 CRN 配对种子派生。
-- 内含 `RandomPolicy` / `GreedyPolicy` baseline（规则全在 core，本 crate 只编排「选动作 + 推进状态」）。
+- baseline 策略定义在 `island-core::search`（`RandomPolicy` / `GreedyPolicy`）；本 crate 只编排「选动作 + 推进状态」。
 
 ### island-ai（在线 / 基线决策）
-- `baseline`：启发式决策（Phase 1 细化建设 / 岛训 / 用券时机）。
-- `search`：Race + CRN + D-ARC（Phase 2），后续 QVN / DistTree（Phase 3）以 `LeafEvaluator` 插拔。
-- `risk`：风险裁决（mean / UCVaR、Gate、λ(s)）。
-- 实现 `island-core::DecisionPolicy`。
+- `lib.rs`：`PolicyKind` 注册表（`random` / `greedy` / `refined` / `race`）与 `RefinedPolicy`（Phase 1 用券时机感知）。
+- `race.rs`：1-ply Race + CRN 配对 + D-ARC 裁决（Phase 2）。`RaceConfig { rollouts, candidates, alpha, lambda }`；对候选动作做 rollout，按 `J_λ = (1−λ)·mean + λ·UCVaR_α` 选优。
+- 实现 `island-core::DecisionPolicy`；Phase 3 的 QVN / DistTree 以 `LeafEvaluator` 插拔（待实现）。
 
 ### island-cli（命令行入口，bin = island）
-- 子命令：`sim`（跑一局 / 批量）、`eval`（评分明细）、`replay`（回放）、`version`。
+- 子命令：`run`（跑一局）、`batch`（批量分布）、`trace`（JSONL 轨迹）。
 - 仅做参数解析与结果打印，不含业务逻辑。
 
 ### island-tools（外围工具）
-- `card-check`：测卡（卡组配比评估）。
-- `review`：复盘（读取 `island-sim` 记录，对照机制表检查）。
-- `table-check`：校验机制数值表与 `docs/mechanism.md` 一致。
+- `compare`：CRN 配对比较两种策略（`--a` / `--b` / `--games` / `--seed`），输出分位数与配对差均值和标准误。
 
 ### island-launcher（发布启动器）
 - 组装 release 二进制与数据文件（权重 / manifest，Phase 3），提供统一启动入口。

@@ -2,6 +2,7 @@
 
 use island_ai::PolicyKind;
 use island_core::config::IslandConfig;
+use island_core::stats::{mean, paired_diff_stats, quantile};
 use island_sim::{crn_seeds, run_many};
 
 fn main() {
@@ -26,34 +27,61 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|i| args.get(i + 1))
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(20_260_000);
+    let flag = |name: &str| -> Option<String> {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
 
     match cmd {
         "compare" => {
-            // 同种子 CRN 配对比较 greedy vs random。
+            // 同种子 CRN 配对比较：默认 greedy vs random，可用 --a/--b 指定。
+            let a_kind = PolicyKind::parse(flag("--a").as_deref().unwrap_or("greedy"))?;
+            let b_kind = PolicyKind::parse(flag("--b").as_deref().unwrap_or("random"))?;
             let seeds = crn_seeds(seed, games);
             let cfg = IslandConfig::default();
-            let a = run_many(cfg, PolicyKind::Greedy.build(), &seeds)?;
-            let b = run_many(cfg, PolicyKind::Random.build(), &seeds)?;
-            let mean = |v: &[island_core::types::RunResult]| -> f64 {
-                v.iter().map(|r| i64::from(r.final_score)).sum::<i64>() as f64 / v.len() as f64
-            };
-            let wins = seeds
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| a[*i].final_score > b[*i].final_score)
-                .count();
+            let a = run_many(cfg, a_kind.build(), &seeds)?;
+            let b = run_many(cfg, b_kind.build(), &seeds)?;
+            let sa: Vec<f64> = a.iter().map(|r| f64::from(r.final_score)).collect();
+            let sb: Vec<f64> = b.iter().map(|r| f64::from(r.final_score)).collect();
+            let (diff_mean, diff_se) = paired_diff_stats(&sa, &sb);
+            let wins = sa.iter().zip(sb.iter()).filter(|(x, y)| x > y).count();
             println!("=== CRN 配对比较（{} 局）===", games);
-            println!("greedy 均值: {:.1}", mean(&a));
-            println!("random 均值: {:.1}", mean(&b));
             println!(
-                "greedy 胜局: {}/{} ({:.1}%)",
+                "{} 均值: {:.1} | P50 {:.0} | P95 {:.0} | P99 {:.0}",
+                a_kind.name(),
+                mean(&sa),
+                quantile(&sa, 0.50)?,
+                quantile(&sa, 0.95)?,
+                quantile(&sa, 0.99)?
+            );
+            println!(
+                "{} 均值: {:.1} | P50 {:.0} | P95 {:.0} | P99 {:.0}",
+                b_kind.name(),
+                mean(&sb),
+                quantile(&sb, 0.50)?,
+                quantile(&sb, 0.95)?,
+                quantile(&sb, 0.99)?
+            );
+            println!(
+                "{} 胜局: {}/{} ({:.1}%)",
+                a_kind.name(),
                 wins,
                 games,
                 100.0 * wins as f64 / games as f64
             );
+            println!(
+                "配对差（{} − {}）: 均值 {:+.1}，标准误 {:.2}",
+                a_kind.name(),
+                b_kind.name(),
+                diff_mean,
+                diff_se
+            );
         }
         "--help" | "help" => {
-            println!("用法: island-tools [compare] [--games N] [--seed N]");
+            println!("用法: island-tools [compare] [--a 策略] [--b 策略] [--games N] [--seed N]");
+            println!("策略: random | greedy | refined | race");
         }
         other => return Err(format!("未知命令: {other}").into()),
     }

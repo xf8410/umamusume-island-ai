@@ -188,6 +188,50 @@ pub fn run_game(
     run_game_impl(config, policy, None)
 }
 
+/// 从 `game` 的当前局面继续模拟到终局（1-ply 搜索的 rollout 原语）。
+///
+/// 假定传入的是已被克隆的中间局面（含当前阶段、RNG 状态、已制定的计划）：
+/// 只负责推进 `stage`、在 `Stage::Train` 用 `policy` 决策，并在回合末结算。
+/// 不再触发开局/续期的建设计划制定（这些已由主循环完成）。
+pub fn rollout_from_state(
+    mut game: IslandGame,
+    policy: &dyn DecisionPolicy,
+) -> IslandResult<RunResult> {
+    loop {
+        while game.stage != Stage::End {
+            if game.stage == Stage::Train {
+                let action = policy.decide(&game)?;
+                apply_action(&mut game, action)?;
+            }
+            game.advance_stage()?;
+        }
+        end_turn_settlement(&mut game)?;
+        if game.turn >= MAX_TURN {
+            break;
+        }
+        game.advance_stage()?;
+    }
+    scoring::summarize(&game)
+}
+
+/// 在 `game` 上应用 `action` 后 rollout 到终局，返回终局结果（1-ply 搜索原语）。
+///
+/// 调用方保证 `action` 在当前局面合法。若当前处于 `Stage::Train`，应用动作后
+/// 立即推进到下一阶段，再从该状态继续跑完剩余回合；因此同一局面的不同候选
+/// 动作共享完全相同的 RNG 起点，天然构成 CRN 配对。
+pub fn rollout_after_action(
+    game: &IslandGame,
+    action: Action,
+    policy: &dyn DecisionPolicy,
+) -> IslandResult<RunResult> {
+    let mut g = game.clone();
+    apply_action(&mut g, action)?;
+    if g.stage == Stage::Train {
+        g.advance_stage()?;
+    }
+    rollout_from_state(g, policy)
+}
+
 /// 跑一局并同时记录决策轨迹（供复盘）。
 pub fn run_game_with_trace(
     config: IslandConfig,
@@ -312,6 +356,25 @@ mod tests {
         };
         let (r, _) = run_game(cfg, &island_core::search::RandomPolicy).unwrap();
         assert!(r.final_score > 0);
+    }
+
+    #[test]
+    fn rollout_after_action_is_deterministic() {
+        let cfg = IslandConfig {
+            seed: 5,
+            ..Default::default()
+        };
+        let mut g = IslandGame::new(cfg).unwrap();
+        g.turn = 10;
+        g.stage = Stage::Train;
+        g.tickets = 1;
+        plan::set_plan(&mut g, 0).unwrap();
+        let a = rollout_after_action(&g, Action::IslandTrain, &island_core::search::GreedyPolicy)
+            .unwrap();
+        let b = rollout_after_action(&g, Action::IslandTrain, &island_core::search::GreedyPolicy)
+            .unwrap();
+        assert_eq!(a.final_score, b.final_score);
+        assert!(a.final_score > 0);
     }
 
     #[test]
