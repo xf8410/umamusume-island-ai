@@ -143,8 +143,8 @@ fn entries_for_dev(dev: i32, tier: TuckerTier, phase: usize, total: usize) -> Is
 
 /// 跨越发展 Pt 阈值时结算：按序建成设施并发券。
 ///
-/// 返回本次新发券数。第 64 回合前遵循「不叠加」（置为 1 张）；
-/// 第 65 回合起持券上限 3 张，第 65 回合固定赠送 2 张。
+/// 返回本次新发券数（恒为 1，遵循「不叠加」置券）。
+/// 第 65 回合固定赠送 2 张、持券上限 3 属独立事件，见 `IslandGame::end_turn`。
 pub fn settle_thresholds(game: &mut IslandGame) -> IslandResult<u32> {
     let tier = game.tucker_tier();
     let phase = game.current_plan.min(NUM_PLANS - 1);
@@ -152,22 +152,26 @@ pub fn settle_thresholds(game: &mut IslandGame) -> IslandResult<u32> {
     let total = game.plans[phase].used;
     let built = entries_for_dev(dev, tier, phase, total)?;
 
+    // 审计 M8：同步推进 threshold_crossed，供 ticket.rs 的临近阈值判据使用。
+    let (first, full) = data::thresholds(phase, tier)?;
+    let d = dev.max(0);
+    game.threshold_crossed = if d >= full as i32 {
+        2
+    } else if d >= first as i32 {
+        1
+    } else {
+        0
+    };
+
     if built <= game.plan_progress[phase] {
         return Ok(0);
     }
     apply_plan_up_to(game, phase, built)?;
 
-    let mut issued = 1u32;
-    if game.turn >= 64 {
-        if game.turn == 64 {
-            issued = 2;
-        }
-        game.tickets = game.tickets.saturating_add(issued).min(3);
-    } else {
-        // 不叠加原则：置为 1 张（旧券被覆盖浪费）。
-        game.tickets = 1;
-    }
-    Ok(issued)
+    // 阈值发券遵循「不叠加」：置为 1 张（旧券被覆盖浪费）。
+    // 第 65 回合固定 +2 券是独立事件，已移至 IslandGame::end_turn（审计 S2）。
+    game.tickets = 1;
+    Ok(1)
 }
 
 /// 是否处于评价会回合。

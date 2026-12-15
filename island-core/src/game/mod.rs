@@ -191,6 +191,11 @@ impl IslandGame {
         self.phase = self.phase_for_current_turn();
         // 塔克临时得意率仅次一回合生效，回合推进后清除。
         self.tucker_affinity_bps = BPS_ONE;
+        // 机制 §3.2：第 65 回合开始时固定赠送 2 张岛训券，上限提升为 3。
+        // 这是独立于阈值发券的固定事件（审计 S2：原实现依赖 turn<=59 守卫内的分支，不可达）。
+        if self.turn == 64 {
+            self.tickets = self.tickets.saturating_add(2).min(3);
+        }
         // 进入 URA（第 73 回合 / 索引 72）时岛训券清零。
         if self.turn == 72 {
             self.tickets = 0;
@@ -283,6 +288,20 @@ mod tests {
             g.advance_stage().unwrap();
         }
         assert_eq!(g.tucker_affinity_bps, BPS_ONE);
+    }
+
+    #[test]
+    fn turn_65_grants_two_tickets_capped_at_three() {
+        // 审计 S2：第 65 回合（索引 64）开始固定 +2 券，上限 3。
+        let mut g = IslandGame::new(IslandConfig::default()).unwrap();
+        g.turn = 63;
+        g.tickets = 1; // 合宿前留 1 张 → 攒满 3 张。
+        g.stage = Stage::Begin;
+        for _ in 0..5 {
+            g.advance_stage().unwrap();
+        }
+        assert_eq!(g.turn, 64);
+        assert_eq!(g.tickets, 3);
     }
 
     #[test]

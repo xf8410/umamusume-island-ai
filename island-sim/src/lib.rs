@@ -90,14 +90,23 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
             let house_level = game.facilities[FacilityKind::SeaHouse.index()].level;
             let house_bps = data::sea_house_effect(house_level)?.island_all_bps;
             // Phase 1 C：按卡面折算系数求最优站位，再算岛训收益。
-            let (gain, _) = island_core::game::stationing::island_train_gain_optimized(
+            let (gain, plan) = island_core::game::stationing::island_train_gain_optimized(
                 &game.cards,
                 &game.facilities,
                 house_bps,
             )?;
             game.stats += &gain;
             island_core::game::train::island_train_bond_gain(&mut game.cards);
-            let pt = data::devpt_island_train(6, buff_bps, false);
+            // 审计 M7：发展 Pt 用实际参与人数与屋外友情，而非硬编码 6/false。
+            let people = i32::from(
+                plan.ctx
+                    .outdoor_cards_per_station
+                    .iter()
+                    .copied()
+                    .sum::<u8>(),
+            ) + i32::from(plan.ctx.house_cards)
+                + i32::from(plan.ctx.outdoor_pj);
+            let pt = data::devpt_island_train(people, buff_bps, plan.ctx.outdoor_friendship);
             add_devpt(game, pt);
             game.island_train_count += 1;
             if game.config.has_tucker() {

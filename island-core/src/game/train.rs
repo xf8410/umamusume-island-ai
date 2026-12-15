@@ -63,7 +63,10 @@ pub fn island_train_gain_with_bonus(
         i32::from(ctx.outdoor_pj),
     );
     let flash_count = ctx.outdoor_flash.iter().filter(|&&b| b).count();
-    let house_flash_bps = data::BPS_ONE + 500 * flash_count as u32; // 海之家：闪彩人数×5%
+    // 审计 S3：机制 §4.3「按本回合闪彩总人数×5%在下层额外乘算」。
+    // 修复前该系数错置于上层；现合并进下层的乘算链。
+    let house_flash_bps = data::BPS_ONE + 500 * flash_count as u32;
+    let lower_factor = head_bps as i64 * i64::from(house_flash_bps) / i64::from(BPS_ONE);
 
     for (stat, slot) in lower.iter_mut().enumerate().take(NUM_STATS) {
         let mut base = data::island_train_base(stat)?;
@@ -83,32 +86,31 @@ pub fn island_train_gain_with_bonus(
         }
         // 卡词条按站位折算后的贡献（站位越匹配，折算越高）。
         base += card_bonus[stat];
-        // 人数倍率作用于下层基础值（屋外卡/海之家卡/屋外 PJ）。
-        let scaled = base as i64 * i64::from(head_bps) / i64::from(BPS_ONE);
+        // 下层：基础 ×（人数倍率 × 闪彩人数5%）复合系数。
+        let scaled = base as i64 * lower_factor / i64::from(BPS_ONE);
         *slot = (scaled as i32).min(LAYER_CAP);
     }
     let sp_base =
         data::island_train_base(5)? + data::sea_house_effect(house_level)?.sp + card_bonus[5];
     lower[5] = sp_base.min(LAYER_CAP);
 
-    // ---- 上层：各设施岛训效果 + 海之家 + 多设施闪彩，再乘海之家闪彩人数系数 ----
-    let mut upper_bps = house_effect_bps;
+    // ---- 上层：各设施岛训效果 + 海之家 + 多设施闪彩（闪彩×5%已移回下层）----
+    let mut upper_factor = house_effect_bps;
     for f in facilities.iter().take(5) {
         if f.level == 0 {
             continue;
         }
-        upper_bps += data::facility_effect(f.level, f.route)?.island_train_bps;
+        upper_factor += data::facility_effect(f.level, f.route)?.island_train_bps;
     }
-    upper_bps += data::multi_flash_bonus_bps(flash_count);
-    let upper_factor = upper_bps as i64 * i64::from(house_flash_bps) / i64::from(BPS_ONE);
+    upper_factor += data::multi_flash_bonus_bps(flash_count);
 
     let mut values = [0i32; 5];
     for stat in 0..NUM_STATS {
-        let up = lower[stat] as i64 * upper_factor / i64::from(BPS_ONE);
+        let up = lower[stat] as i64 * i64::from(upper_factor) / i64::from(BPS_ONE);
         values[stat] = (i64::from(lower[stat]) + up.min(i64::from(LAYER_CAP)))
             .min(i64::from(LAYER_CAP * 2)) as i32;
     }
-    let sp_up = i64::from(lower[5]) * upper_factor / i64::from(BPS_ONE);
+    let sp_up = i64::from(lower[5]) * i64::from(upper_factor) / i64::from(BPS_ONE);
     let sp = (i64::from(lower[5]) + sp_up.min(i64::from(LAYER_CAP))).min(i64::from(LAYER_CAP * 2))
         as i32;
     let _ = total_people;

@@ -27,25 +27,35 @@ pub fn camp_train_gain(
             continue;
         }
         let mut amount = v;
-        if built {
-            let eff = data::facility_effect(
-                facilities[kind.index()].level,
-                facilities[kind.index()].route,
-            )?;
-            match stat {
-                5 => amount += eff.sp,
-                s => {
-                    if FacilityKind::Speed.stat_index() == Some(s) && kind == FacilityKind::Speed {
-                        amount += eff.main_attr;
-                    }
+        // 机制 §5.3：全部已建设施的「岛训/岛合宿属性与 SP 加成」叠加到
+        // 该训练基础值 > 0 的属性及 SP 上（不是只有当前训练对应的设施）。
+        for (idx, f) in facilities.iter().enumerate() {
+            if f.level == 0 {
+                continue;
+            }
+            let fk = FacilityKind::from_index(idx)?;
+            if fk == FacilityKind::SeaHouse {
+                // 海之家只提供固定 SP 加成。
+                if stat == 5 {
+                    amount += data::sea_house_effect(f.level)?.sp;
                 }
+                continue;
+            }
+            let eff = data::facility_effect(f.level, f.route)?;
+            if stat == 5 {
+                amount += eff.sp;
+            } else if fk.stat_index() == Some(stat) {
+                amount += eff.main_attr;
+            } else if data::sub_stat_index(fk) == Some(stat) {
+                amount += eff.sub_attr;
             }
         }
+        // 下层：额外乘算海之家「本槽闪彩人数 × 5%」（仅在已建海之家时生效）。
         let scaled = amount as i64 * i64::from(house_flash_bps) / i64::from(BPS_ONE);
         lower[stat] = (scaled as i32).min(100);
     }
 
-    // 上层：该设施岛合宿训练效果（速与其他四项分别取档）。
+    // 上层：该设施岛合宿训练效果（速与其他四项分别取档）× 下层，封顶 100。
     let eff = data::facility_effect(
         facilities[kind.index()].level,
         facilities[kind.index()].route,
@@ -55,13 +65,14 @@ pub fn camp_train_gain(
     } else {
         eff.camp_other_bps
     };
+    // 最终 = 下层 + 上层，各封顶 100（单项最高 +200，与岛训同构）。
     let mut values = [0i32; 5];
     for stat in 0..NUM_STATS {
         let up = i64::from(lower[stat]) * i64::from(effect_bps) / i64::from(BPS_ONE);
-        values[stat] = up.min(100) as i32;
+        values[stat] = lower[stat] + up.min(100) as i32;
     }
     let sp_up = i64::from(lower[5]) * i64::from(effect_bps) / i64::from(BPS_ONE);
-    let skill_pt = sp_up.min(100) as i32;
+    let skill_pt = lower[5] + sp_up.min(100) as i32;
     let _ = flash_count;
 
     Ok((Stats { values, skill_pt }, vital_delta))
@@ -88,18 +99,41 @@ mod tests {
     use crate::types::Facility;
 
     #[test]
-    fn camp_speed_with_built_facility() {
+    fn camp_speed_adds_lower_and_upper_layers() {
         let mut facilities = [Facility::new(); 6];
-        // Lv1 岛合宿速度效果 +5%，作用于基础 14 向下取整为 0；用 Lv5(+50%) 验证正值。
         facilities[FacilityKind::Speed.index()] = Facility {
             level: 5,
             route: Some(crate::types::Route::Instinct),
         };
         let (gain, vital) = camp_train_gain(&facilities, FacilityKind::Speed, 0, BPS_ONE).unwrap();
         assert_eq!(vital, -15);
-        assert!(gain.values[0] > 0);
-        assert!(gain.values[0] <= 100);
-        assert!(gain.values.iter().all(|&v| v <= 100));
+        // 审计 S1：修复前只返回上层（≈0），修复后 = 下层(14+7) + 上层(21×50%≈10) ≈ 31。
+        assert!(
+            gain.values[0] >= 21,
+            "下层必须被加回，实际 {}",
+            gain.values[0]
+        );
+    }
+
+    #[test]
+    fn camp_applies_all_facilities_bonuses() {
+        // 审计 S4：速度训练的耐力位应获得已建耐力设施的主属性加成。
+        let mut facilities = [Facility::new(); 6];
+        facilities[FacilityKind::Speed.index()] = Facility {
+            level: 1,
+            route: None,
+        };
+        facilities[FacilityKind::Stamina.index()] = Facility {
+            level: 5,
+            route: Some(crate::types::Route::Instinct),
+        };
+        let (gain, _) = camp_train_gain(&facilities, FacilityKind::Speed, 0, BPS_ONE).unwrap();
+        // 耐力位基础 1 + 耐力设施主属性 7 = 8，上层再叠加。
+        assert!(
+            gain.values[1] > 1,
+            "其余设施的加成必须计入，实际 {}",
+            gain.values[1]
+        );
     }
 
     #[test]
