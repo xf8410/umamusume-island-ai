@@ -28,21 +28,35 @@ pub fn validate_plan(used: usize, budget: usize) -> IslandResult<()> {
     Ok(())
 }
 
-/// 目标驱动的建设计划启发式。
+/// 单条计划项对应的 master 累计成本增量（单位：格 = 100 Pt）。
 ///
-/// 输入当前设施等级与路线偏好，为第 `phase` 期生成一份有序升级清单：
+/// 与 `single_mode_11_facility_lv_up` 的 cost/100 完全一致：
+/// 本能 Lv1..5 = 1/1/2/2/3，熟练 Lv1..5 = 1/1/1/1/2，海之家 = 2/3/3。
+pub fn entry_cost(entry: &PlanEntry) -> usize {
+    let kind = entry.kind;
+    let target = entry.target_level;
+    let route = entry.route;
+    let total_to = data::facility_total_slots(kind, target, route);
+    let total_prev = data::facility_total_slots(kind, target.saturating_sub(1), route);
+    total_to.saturating_sub(total_prev)
+}
+
+/// 目标驱动的建设计划启发式（按 master 成本约束预算）。
+///
+/// 输入当前设施状态与路线偏好，为第 `phase` 期生成一份有序升级清单：
 /// 1. 每设施最多升 1 级（`target_level = 当前等级 + 1`，且 ≤5）。
 /// 2. 按 `FACILITY_PRIORITY` 降序排列，优先升级权重高且等级低的设施。
-/// 3. 用尽预算：只要预算还有剩余且存在未满级设施，就继续排入。
+/// 3. 累计成本不得超过本期预算（`planning_cost`）；剩余预算可继续排入更便宜的升级。
 /// 4. Lv3 升级时按 `route_pref` 选定路线（本能 / 熟练），本局不可改。
 pub fn build_plan(
     phase: usize,
     tier: TuckerTier,
-    current_levels: &[u8; NUM_FACILITIES],
+    facilities: &[Facility; NUM_FACILITIES],
     route_pref: Route,
 ) -> IslandResult<Plan> {
     let budget = data::budget_slots(phase, tier)?;
     let mut plan = Plan::new();
+    let mut spent = 0usize;
 
     // 候选设施按「优先级高、当前等级低」排序。
     let mut order: [usize; NUM_FACILITIES] = core::array::from_fn(|i| i);
@@ -51,14 +65,12 @@ pub fn build_plan(
         FACILITY_PRIORITY[a]
             .cmp(&FACILITY_PRIORITY[b])
             .reverse()
-            .then_with(|| current_levels[a].cmp(&current_levels[b]))
+            .then_with(|| facilities[a].level.cmp(&facilities[b].level))
     });
 
     for &idx in order.iter() {
-        if plan.used >= budget {
-            break;
-        }
-        let level = current_levels[idx];
+        let f = &facilities[idx];
+        let level = f.level;
         if level >= 5 {
             continue;
         }
@@ -73,27 +85,45 @@ pub fn build_plan(
         } else {
             None
         };
+        // 成本按实际路线计算：Lv3 起路线生效（Lv>3 沿用已锁定路线）。
+        let eff_route = if target >= 3 {
+            if target == 3 {
+                Some(route_pref)
+            } else {
+                f.route
+            }
+        } else {
+            None
+        };
+        let total_to = data::facility_total_slots(kind, target, eff_route);
+        let total_prev = data::facility_total_slots(kind, target - 1, eff_route);
+        let cost = total_to.saturating_sub(total_prev);
+        if spent + cost > budget {
+            // 当前设施放不下：跳过，继续尝试更便宜的设施以尽量用尽预算。
+            continue;
+        }
         plan.push(PlanEntry {
             kind,
             target_level: target,
             route,
         })?;
+        spent += cost;
     }
 
-    validate_plan(plan.used, budget)?;
+    validate_plan(spent, budget)?;
     Ok(plan)
 }
 
 /// 默认第 1 期计划（全 Lv0 起步，本能路线）。保留为 `build_plan` 的便捷封装。
 pub fn default_first_plan(tier: TuckerTier) -> IslandResult<Plan> {
-    build_plan(0, tier, &[0; NUM_FACILITIES], Route::Instinct)
+    build_plan(0, tier, &[Facility::new(); NUM_FACILITIES], Route::Instinct)
 }
 
 /// 为第 `phase` 期制定计划并写入局面（在规划回合调用）。
 pub fn set_plan(game: &mut IslandGame, phase: usize) -> IslandResult<()> {
     let route = Route::Instinct; // Phase 1：统一本能路线（属性导向）；Phase 2 可搜索路线。
-    let levels = core::array::from_fn(|i| game.facilities[i].level);
-    game.plans[phase] = build_plan(phase, game.tucker_tier(), &levels, route)?;
+    let facilities = game.facilities;
+    game.plans[phase] = build_plan(phase, game.tucker_tier(), &facilities, route)?;
     Ok(())
 }
 
@@ -122,22 +152,35 @@ fn apply_plan_up_to(game: &mut IslandGame, phase: usize, up_to: usize) -> Island
     Ok(())
 }
 
-/// 依据当前累计发展 Pt 与两级阈值，计算本期应建成到第几条计划。
+/// 依据当前发展 Pt 与两级阈值（master `single_mode_11_gain_training_pt`）计算应建成前缀。
 ///
-/// 阈值与「格数」一一对应：每格 100 Pt，跨越第 k 道线即建成累计成本 ≤ 该线 Pt 的设施。
-/// 由于本启发式每条目 = 1 级 = 1 格（本能 Lv3/4/5 为 2/2/3 格），这里用累计格数近似：
-/// 前半线建成约一半预算条目，满额线建成全部条目。
-fn entries_for_dev(dev: i32, tier: TuckerTier, phase: usize, total: usize) -> IslandResult<usize> {
+/// 实包口径（UmaAiSharp construction-06，710/710 匹配）：里程碑 = 已达到的最高阈值，
+/// 按计划顺序累加 master 成本（1 格 = 100 Pt），累计成本 ≤ 里程碑的条目建成。
+fn built_entries_for_dev(
+    dev: i32,
+    tier: TuckerTier,
+    phase: usize,
+    plan: &Plan,
+) -> IslandResult<usize> {
     let (first, full) = data::thresholds(phase, tier)?;
     let d = dev.max(0) as u32;
-    let built = if d >= full {
-        total
+    let milestone = if d >= full {
+        full
     } else if d >= first {
-        // 前半线：建成约半数（向上取整），至少 1 条。
-        total.div_ceil(2).max(1).min(total)
+        first
     } else {
-        0
+        return Ok(0);
     };
+    let mut cumulative = 0usize;
+    let mut built = 0usize;
+    for entry in plan.iter() {
+        cumulative += entry_cost(&entry);
+        if cumulative * 100 <= milestone as usize {
+            built += 1;
+        } else {
+            break;
+        }
+    }
     Ok(built)
 }
 
@@ -149,8 +192,7 @@ pub fn settle_thresholds(game: &mut IslandGame) -> IslandResult<u32> {
     let tier = game.tucker_tier();
     let phase = game.current_plan.min(NUM_PLANS - 1);
     let dev = game.dev_pt[phase];
-    let total = game.plans[phase].used;
-    let built = entries_for_dev(dev, tier, phase, total)?;
+    let built = built_entries_for_dev(dev, tier, phase, &game.plans[phase])?;
 
     // 审计 M8：同步推进 threshold_crossed，供 ticket.rs 的临近阈值判据使用。
     let (first, full) = data::thresholds(phase, tier)?;
@@ -194,7 +236,7 @@ mod tests {
 
     #[test]
     fn build_plan_uses_budget_and_limits_one_per_facility() {
-        let p = build_plan(0, 0, &[0; NUM_FACILITIES], Route::Instinct).unwrap();
+        let p = build_plan(0, 0, &[Facility::new(); NUM_FACILITIES], Route::Instinct).unwrap();
         assert_eq!(p.used, 3);
         // 每设施最多 1 条：无重复设施。
         let kinds: Vec<_> = p.iter().map(|e| e.kind.index()).collect();
@@ -202,14 +244,14 @@ mod tests {
         uniq.sort_unstable();
         uniq.dedup();
         assert_eq!(kinds.len(), uniq.len());
-        let p2 = build_plan(0, 2, &[0; NUM_FACILITIES], Route::Instinct).unwrap();
+        let p2 = build_plan(0, 2, &[Facility::new(); NUM_FACILITIES], Route::Instinct).unwrap();
         assert_eq!(p2.used, 4);
     }
 
     #[test]
     fn build_plan_priority_order() {
         // 全 Lv0：优先级 速度 > 耐力 > 力量，故前三条依次。
-        let p = build_plan(0, 0, &[0; NUM_FACILITIES], Route::Instinct).unwrap();
+        let p = build_plan(0, 0, &[Facility::new(); NUM_FACILITIES], Route::Instinct).unwrap();
         let kinds: Vec<_> = p.iter().map(|e| e.kind).collect();
         assert_eq!(kinds[0], FacilityKind::Speed);
         assert_eq!(kinds[1], FacilityKind::Stamina);
@@ -219,8 +261,9 @@ mod tests {
     #[test]
     fn build_plan_skips_maxed_facilities() {
         // 速度已满级：不应再排入速度。
-        let levels = [5, 0, 0, 0, 0, 0];
-        let p = build_plan(0, 0, &levels, Route::Instinct).unwrap();
+        let mut facs = [Facility::new(); NUM_FACILITIES];
+        facs[FacilityKind::Speed.index()].level = 5;
+        let p = build_plan(0, 0, &facs, Route::Instinct).unwrap();
         assert!(p.iter().all(|e| e.kind != FacilityKind::Speed));
     }
 
@@ -259,7 +302,9 @@ mod tests {
     #[test]
     fn lv3_entry_locks_route() {
         // 第 2 期把速度从 Lv2 升到 Lv3，条目应锁定本能路线。
-        let p = build_plan(1, 0, &[2, 0, 0, 0, 0, 0], Route::Proficiency).unwrap();
+        let mut facs = [Facility::new(); NUM_FACILITIES];
+        facs[FacilityKind::Speed.index()].level = 2;
+        let p = build_plan(1, 0, &facs, Route::Proficiency).unwrap();
         let speed = p.iter().find(|e| e.kind == FacilityKind::Speed).unwrap();
         assert_eq!(speed.target_level, 3);
         assert_eq!(speed.route, Some(Route::Proficiency));

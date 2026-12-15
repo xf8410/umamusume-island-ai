@@ -220,12 +220,12 @@ pub struct SeaHouseEffect {
     pub sp: i32,
     /// 岛训全属性训练效果（万分比）。
     pub island_all_bps: u32,
-    /// 支援卡出现率提升（万分比绝对值，如 1000=+10）。
+    /// 支援卡出现率提升（百分比绝对值，如 10=+10）。
     pub card_rate: i32,
     /// 平时全员 Hint 发生率加成（万分比）。
     pub hint_bps: u32,
-    /// 非目标赛是否获得目标赛档发展 Pt。
-    pub non_target_as_target: bool,
+    /// 非目标赛的发展 Pt 额外倍率（百分比，Lv3 = 200 表示 ×3）。
+    pub non_target_race_percent: i32,
 }
 
 /// 查询海之家某等级效果。
@@ -253,7 +253,7 @@ pub fn sea_house_effect(level: u8) -> IslandResult<SeaHouseEffect> {
             island_all_bps: 1500,
             card_rate: 20,
             hint_bps: 20_000,
-            non_target_as_target: true,
+            non_target_race_percent: 200,
         },
         _ => SeaHouseEffect::default(),
     };
@@ -331,10 +331,148 @@ pub fn devpt_island_train(total_people: i32, buff_bps: u32, outdoor_friendship: 
     (60 + 3 * total_people) * factor / 100
 }
 
-/// 比赛的发展 Pt。
-pub fn devpt_race(target_or_lv3: bool, buff_bps: u32) -> i32 {
-    let base = if target_or_lv3 { 300 } else { 100 };
-    20 * (base + buff_bps as i32 / 100) / 100
+/// 比赛的发展 Pt（实包证据：`20×(100+评审加成%)/100`，目标赛另 +40；
+/// 海之家 Lv3 时非目标赛改为再乘 `(100+200)/100`）。
+pub fn devpt_race(target: bool, non_target_percent: i32, buff_bps: u32) -> i32 {
+    let base = 20 * (100 + buff_bps as i32 / 100) / 100;
+    if target {
+        base + 40
+    } else {
+        base * (100 + non_target_percent) / 100
+    }
+}
+
+// ---- 1200 分段换算与属性上限 ----
+
+/// 单层属性增量的 1200 分段换算（实包口径）：
+/// 到 1200 为止的部分 1:1；超过 1200 的正剩余量除以 2 向下取整，至少保留 1 点。
+pub fn convert_gain_1200(current: i32, raw: i32) -> i32 {
+    if raw <= 0 {
+        return 0;
+    }
+    let room = (1200 - current).max(0);
+    let part1 = raw.min(room);
+    let rest = raw - part1;
+    if rest > 0 {
+        part1 + (rest / 2).max(1)
+    } else {
+        part1
+    }
+}
+
+/// 把一次原始属性增量应用到当前值：先 1200 换算，再按属性上限截断，返回实际增量。
+pub fn apply_stat_gain(current: i32, raw: i32, cap: i32) -> i32 {
+    let gained = convert_gain_1200(current, raw);
+    ((current + gained).min(cap) - current).max(0)
+}
+
+// ---- 普通训练基础值与失败率（master 实包口径） ----
+
+/// 普通训练基础值 `[速度, 耐力, 力量, 根性, 智力]`，下标 = 训练项目(0..4)、等级(1..5)。
+///
+/// 来源：master `single_mode_training_effect`(scenario 11, Lv1) + UmaAiSharp 实包反推的
+/// 高等级候选（`jp-ordinary-training-base-inference-v1`；含对移交包表格的显式反例修正）。
+pub const ORDINARY_TRAIN_BASE: [[[i32; 5]; 5]; 5] = [
+    // 速度训练（command 101）
+    [
+        [12, 0, 1, 0, 0],
+        [13, 0, 1, 0, 0],
+        [14, 0, 1, 0, 0],
+        [15, 0, 2, 0, 0],
+        [16, 0, 3, 0, 0],
+    ],
+    // 耐力训练（command 105）
+    [
+        [0, 9, 0, 5, 0],
+        [0, 10, 0, 5, 0],
+        [0, 11, 0, 5, 0],
+        [0, 12, 0, 6, 0],
+        [0, 13, 0, 7, 0],
+    ],
+    // 力量训练（command 102）
+    [
+        [0, 3, 11, 0, 0],
+        [0, 3, 12, 0, 0],
+        [0, 4, 13, 0, 0],
+        [0, 4, 14, 0, 0],
+        [0, 5, 15, 0, 0],
+    ],
+    // 根性训练（command 103）
+    [
+        [2, 0, 2, 10, 0],
+        [2, 0, 2, 11, 0],
+        [2, 0, 2, 12, 0],
+        [3, 0, 2, 13, 0],
+        [3, 0, 3, 14, 0],
+    ],
+    // 智力训练（command 106）
+    [
+        [5, 0, 0, 0, 8],
+        [5, 0, 0, 0, 9],
+        [5, 0, 0, 0, 10],
+        [6, 0, 0, 0, 11],
+        [7, 0, 0, 0, 12],
+    ],
+];
+
+/// 普通训练基础体力变化（回正为回复）。
+pub const ORDINARY_TRAIN_VITAL: [[i32; 5]; 5] = [
+    [-20, -21, -22, -24, -25], // 速度
+    [-20, -21, -22, -24, -26], // 耐力
+    [-20, -21, -22, -24, -26], // 力量
+    [-20, -21, -22, -24, -26], // 根性
+    [5, 5, 5, 5, 5],           // 智力
+];
+
+/// 普通训练固定技能 Pt 基础值。
+pub const ORDINARY_TRAIN_SKILL_PT: i32 = 6;
+
+/// 取普通训练基础值：返回（五维基础增益、体力变化、技能 Pt）。
+pub fn ordinary_train_base(stat: usize, level: u8) -> IslandResult<([i32; 5], i32, i32)> {
+    let s = ORDINARY_TRAIN_BASE.get(stat).ok_or(IslandError::Overflow)?;
+    let idx = usize::from(level.clamp(1, 5) - 1);
+    let vals = *s.get(idx).ok_or(IslandError::Overflow)?;
+    let vital = *ORDINARY_TRAIN_VITAL
+        .get(stat)
+        .and_then(|r| r.get(idx))
+        .ok_or(IslandError::Overflow)?;
+    Ok((vals, vital, ORDINARY_TRAIN_SKILL_PT))
+}
+
+/// 训练失败率系数 k（master `single_mode_training.failure_rate`）。
+/// 行 = 训练项目（速/耐/力/根/智），列 = 等级 1..5。
+/// 合宿训练使用同级 5 的系数（master 3601..3605 的 `failure_rate` 与 Lv5 相同）。
+pub const FAILURE_RATE_K: [[u32; 5]; 5] = [
+    [520, 524, 528, 532, 536], // 速度 101
+    [507, 511, 515, 519, 523], // 耐力 105
+    [516, 520, 524, 528, 532], // 力量 102
+    [532, 536, 540, 544, 548], // 根性 103
+    [320, 321, 322, 323, 324], // 智力 106
+];
+
+/// 计算训练失败率显示值（百分比 0..100，`jp-failure-preview-v2`）。
+///
+/// `k` 为 master 系数，`vital` 为当前体力：
+/// `v*10 < k` 时 `base = (100-v)*(k-10v)/40`（上限 99），否则 0；
+/// 再乘各支援卡的失败率减免（本函数不接收减免，按无减免处理），向上取整后限幅。
+pub fn failure_rate_percent(k: u32, vital: i32) -> i32 {
+    let v = vital.max(0);
+    let numerator = if (v as i64) * 10 < i64::from(k) {
+        let num = (100 - v) as i64 * (i64::from(k) - 10 * v as i64);
+        num.clamp(0, 99 * 400)
+    } else {
+        0
+    };
+    let rate = (numerator + 400 - 1) / 400;
+    (rate as i32).clamp(0, 100)
+}
+
+/// 按训练项目与等级查失败率显示值（合宿用 Lv5 系数；岛训恒 0）。
+pub fn failure_rate_percent_for(stat: usize, level: u8, vital: i32) -> IslandResult<i32> {
+    let row = FAILURE_RATE_K.get(stat).ok_or(IslandError::Overflow)?;
+    let idx = usize::from(level.clamp(1, 5) - 1);
+    let k = *row.get(idx).ok_or(IslandError::Overflow)?;
+    Ok(failure_rate_percent(k, vital))
 }
 
 // ---- 岛训练固定基础值 ----
@@ -612,8 +750,44 @@ mod tests {
 
     #[test]
     fn devpt_race_spec() {
-        assert_eq!(devpt_race(true, 0), 60);
-        assert_eq!(devpt_race(false, 0), 20);
+        assert_eq!(devpt_race(true, 0, 0), 60);
+        assert_eq!(devpt_race(false, 0, 0), 20);
+        // 海之家 Lv3：非目标赛 ×3。
+        assert_eq!(devpt_race(false, 200, 0), 60);
+    }
+
+    #[test]
+    fn ordinary_train_base_matches_master_lv1() {
+        // master single_mode_training_effect(scenario 11) Lv1 逐项核对。
+        let (v, vital, sp) = ordinary_train_base(0, 1).unwrap();
+        assert_eq!(v, [12, 0, 1, 0, 0]);
+        assert_eq!(vital, -20);
+        assert_eq!(sp, 6);
+        let (v, vital, _) = ordinary_train_base(4, 5).unwrap();
+        assert_eq!(v, [7, 0, 0, 0, 12]);
+        assert_eq!(vital, 5);
+    }
+
+    #[test]
+    fn failure_rate_matches_evidence_formula() {
+        // 速度 Lv1 k=520：v=20 → (100-20)*(52-20)/40 = 64。
+        assert_eq!(failure_rate_percent(520, 20), 64);
+        // v=60 ≥ 52 → 0。
+        assert_eq!(failure_rate_percent(520, 60), 0);
+        assert_eq!(failure_rate_percent_for(0, 1, 20).unwrap(), 64);
+        // 上限 99。
+        assert_eq!(failure_rate_percent(520, 0), 99);
+    }
+
+    #[test]
+    fn convert_gain_1200_branches() {
+        // 未过 1200：1:1。
+        assert_eq!(convert_gain_1200(1100, 50), 50);
+        // 跨 1200：先补到 1200，剩余减半（至少 1）。
+        assert_eq!(convert_gain_1200(1190, 20), 10 + 5);
+        // 已过 1200：原始 3 → floor(3/2)=1（不为 0 的情况按至少 1）。
+        assert_eq!(convert_gain_1200(1500, 1), 1);
+        assert_eq!(convert_gain_1200(1500, 5), 2);
     }
 
     #[test]

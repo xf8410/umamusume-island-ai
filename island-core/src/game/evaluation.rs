@@ -28,9 +28,10 @@ pub fn settle_evaluation(game: &mut IslandGame, phase: usize) -> IslandResult<Ev
     let grade = judge_grade(dev, great_target);
     let reward: EvaluationReward = data::evaluation_reward(phase, grade)?;
 
-    // 即时奖励：全属性 + 技能 Pt。
-    for v in game.stats.values.iter_mut() {
-        *v = v.saturating_add(reward.all_stats);
+    // 即时奖励：全属性 + 技能 Pt（属性奖励同样走 1200 分段换算与上限截断）。
+    for (i, v) in game.stats.values.iter_mut().enumerate() {
+        let cur = *v;
+        *v = cur + data::apply_stat_gain(cur, reward.all_stats, data::STAT_CAPS[i]);
     }
     game.stats.skill_pt = game.stats.skill_pt.saturating_add(reward.skill_pt);
     game.chairman_bond += reward.chairman_bond;

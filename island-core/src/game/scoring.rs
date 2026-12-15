@@ -43,8 +43,9 @@ pub fn final_score(game: &IslandGame) -> IslandResult<(i32, i32)> {
     let raw = raw_score(&game.stats);
     let (all_stat, skill_pt, _) = data::ending_bonus(all_great(&game.grades));
     let mut boosted = game.stats;
-    for v in boosted.values.iter_mut() {
-        *v = v.saturating_add(all_stat);
+    for (i, v) in boosted.values.iter_mut().enumerate() {
+        let cur = *v;
+        *v = cur + data::apply_stat_gain(cur, all_stat, data::STAT_CAPS[i]);
     }
     boosted.skill_pt = boosted.skill_pt.saturating_add(skill_pt);
     let final_s = raw_score(&boosted);

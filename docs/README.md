@@ -17,6 +17,7 @@
 | :--- | :--- | :--- |
 | [mechanism.md](mechanism.md) | 无人岛机制建模：剧本总览 / 建设计划与设施 / 发展 Pt 与发券 / 岛训练 SS / 岛合宿 / 半年评价会 / PJ 与链接角色 / 塔克 / 固定事件与结局 | `island-core` 纯函数与数据表的建模依据；含关键数值表与「→ 建模映射」 |
 | [roadmap.md](roadmap.md) | 算法演进路线图：Phase 0–3 目标 / Gate / 算法 / 学术依据；含「骏大祭 vs 无人岛」剧本差异警示 | 算法借鉴与迁移的路线图；Stop/Go 门禁 |
+| [verification.md](verification.md) | 机制核对报告（机制说明 / UmaAiSharp 实包证据 / master.mdb，含 CI Android master 与 dump.cs 补核）：一致性矩阵、已修正偏差、未建模项 | 数值口径的参考依据（非独立三重验证） |
 
 ## 阅读顺序建议
 

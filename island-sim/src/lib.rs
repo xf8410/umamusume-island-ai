@@ -33,12 +33,21 @@ fn add_devpt(game: &mut IslandGame, pt: i32) {
     }
 }
 
-/// 普通训练失败率（万分比）：基础 5%，干劲每降 1 级 +3%，低体力 +15%。
-/// 消费 RNG 使不同种子产生不同轨迹（CRN 配对消方差的前提）。
-fn training_fail_bps(game: &IslandGame) -> u32 {
-    let motivation_penalty = (5 - game.motivation).max(0) as u32 * 300;
-    let low_vital = if game.vital < 20 { 1500 } else { 0 };
-    500 + motivation_penalty + low_vital
+/// 普通训练失败率（万分比）：改用 master 系数与 `jp-failure-preview-v2` 公式。
+/// 旧实现（固定 5% + 干劲/低体力惩罚）为占位口径，已被实包证据替代。
+fn training_fail_bps(game: &IslandGame, stat: usize, level: u8) -> u32 {
+    let pct = data::failure_rate_percent_for(stat, level, game.vital).unwrap_or(0);
+    (pct.max(0) as u32) * 100
+}
+
+/// 把一次原始属性增益按 1200 分段换算 + 属性上限截断后写入局面。
+fn apply_gain(game: &mut IslandGame, gain: &island_core::types::Stats) {
+    for (i, &raw) in gain.values.iter().enumerate() {
+        let cap = data::STAT_CAPS[i];
+        let cur = game.stats.values[i];
+        game.stats.values[i] = cur + data::apply_stat_gain(cur, raw, cap);
+    }
+    game.stats.skill_pt = game.stats.skill_pt.saturating_add(gain.skill_pt);
 }
 
 /// 应用一个动作到局面（含物理结算）。
@@ -50,13 +59,13 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
     let buff_bps = game.buff.devpt_bps;
     match action {
         Action::Train(stat) => {
-            let mut gain = island_core::game::train::normal_train_gain(
-                &game.facilities,
-                game.train_levels[stat],
+            let level = game.train_levels[stat];
+            let (mut gain, vital_delta) = island_core::game::train::normal_train_gain(
+                level,
                 stat,
                 game.buff.train_upper_bps,
             )?;
-            let failed = game.rng.chance_bps(training_fail_bps(game));
+            let failed = game.rng.chance_bps(training_fail_bps(game, stat, level));
             if failed {
                 // 失败：属性收益减半、不计升级次数。
                 for v in gain.values.iter_mut() {
@@ -70,8 +79,8 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
                     game.train_levels[stat] = (game.train_levels[stat] + 1).min(5);
                 }
             }
-            game.stats += &gain;
-            game.vital = (game.vital - 10).max(0);
+            apply_gain(game, &gain);
+            game.vital = (game.vital + vital_delta).clamp(0, game.max_vital);
             let pt =
                 data::devpt_training(4, buff_bps, game.cards.iter().any(|c| c.friendship >= 80));
             add_devpt(game, pt);
@@ -95,7 +104,7 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
                 &game.facilities,
                 house_bps,
             )?;
-            game.stats += &gain;
+            apply_gain(game, &gain);
             island_core::game::train::island_train_bond_gain(&mut game.cards);
             // 审计 M7：发展 Pt 用实际参与人数与屋外友情，而非硬编码 6/false。
             let people = i32::from(
@@ -119,9 +128,18 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
         Action::CampTrain(stat) => {
             let kind = FacilityKind::from_index(stat)?;
             camp::validate_camp_target(kind)?;
-            let (gain, vital_delta) = camp::camp_train_gain(&game.facilities, kind, 0, BPS_ONE)?;
-            game.stats += &gain;
-            game.vital = (game.vital + vital_delta).max(0).min(game.max_vital);
+            let (mut gain, vital_delta) =
+                camp::camp_train_gain(&game.facilities, kind, 0, BPS_ONE)?;
+            // 合宿失败率使用对应训练 Lv5 的 master 系数（3601..3605 与 Lv5 相同）。
+            let failed = game.rng.chance_bps(training_fail_bps(game, stat, 5));
+            if failed {
+                for v in gain.values.iter_mut() {
+                    *v /= 2;
+                }
+                gain.skill_pt /= 2;
+            }
+            apply_gain(game, &gain);
+            game.vital = (game.vital + vital_delta).clamp(0, game.max_vital);
             let pt = data::devpt_training(4, buff_bps, false);
             add_devpt(game, pt);
         }
@@ -135,10 +153,10 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
             game.motivation = (game.motivation + mot).min(5);
         }
         Action::TargetRace | Action::OptionalRace => {
-            let target = matches!(action, Action::TargetRace)
-                || data::sea_house_effect(game.facilities[FacilityKind::SeaHouse.index()].level)?
-                    .non_target_as_target;
-            let pt = data::devpt_race(target, buff_bps);
+            let target = matches!(action, Action::TargetRace);
+            let house =
+                data::sea_house_effect(game.facilities[FacilityKind::SeaHouse.index()].level)?;
+            let pt = data::devpt_race(target, house.non_target_race_percent, buff_bps);
             add_devpt(game, pt);
             game.vital = (game.vital - 15).max(0);
         }

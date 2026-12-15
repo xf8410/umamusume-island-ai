@@ -366,3 +366,16 @@
 | M8 | **第 65 回合固定 2 券** | 已按 §3.2/§9 在回合推进到索引 64 时发放（上限 3）；此前 `end_turn_settlement` 的 `turn <= 59` 守卫曾使其不可达，2026-12 审计已修。 | 回归测试 `given_turn_64_when_advance_then_grants_two_tickets` 已锁定。 |
 
 > 注：2026-12 审计同时修正了 3 处实现错误（岛合宿丢弃下层收益、闪彩×5% 错置上层、合宿设施加成只覆盖速度），分别为 `camp.rs` 与 `train.rs` 的改动，对应的单测已加强断言。
+
+---
+
+## 12. 机制核对修订（2026-12-15）
+
+以 **UmaAiSharp 社区证据** + **官方 `master.mdb`**（公开镜像与 CI 从 Android CDN 拉取的版本逐行一致；`single_mode_11_*` 11 张表 + `single_mode_training.failure_rate`）对本文件展开核对，详见 [verification.md](verification.md)（注：并非独立三重验证）。与本文旧表述冲突时，以该报告为准。主要修订：
+
+- **失败率**：改为 master 系数 k 与 `jp-failure-preview-v2` 公式（`data::FAILURE_RATE_K` / `failure_rate_percent_for`），替换原先的自创 5% 近似。
+- **普通训练基础值**：改为实包反推表（`data::ORDINARY_TRAIN_BASE` / `ORDINARY_TRAIN_VITAL`；主/副属性、体力、技能 Pt 6），普通训练不再加设施主属性。
+- **1200 分段换算 + 上限**：新增 `data::convert_gain_1200` / `apply_stat_gain`，训练/合宿/岛训/评价/结局统一接入。
+- **建设结算**：按「累计成本 ≤ 已达到最高阈值」的前缀建成（`built_entries_for_dev`），计划按 master 成本约束预算（`entry_cost`）。
+- **海之家 Lv3**：非目标赛发展 Pt ×3（`non_target_race_percent = 200`）。
+- **岛训羁绊**：封顶 100。

@@ -121,37 +121,38 @@ pub fn island_train_gain_with_bonus(
     })
 }
 
-/// 普通训练的基础收益（含训练等级与设施主属性）。
+/// 普通训练收益（实包口径的基础值表 + 评价会训练加成百分比）。
+///
+/// 返回（五维与技能 Pt 增益、体力变化）。不包含设施主属性加成
+/// （实包 22 万条预览核验显示：普通训练预览不受设施 type1 效果影响，仅合宿/岛训享受）。
 pub fn normal_train_gain(
-    facilities: &[crate::types::Facility; 6],
     train_level: u8,
     stat: usize,
     upper_bps: u32,
-) -> IslandResult<Stats> {
+) -> IslandResult<(Stats, i32)> {
     if stat >= NUM_STATS {
         return Err(IslandError::Overflow);
     }
-    let mut base = 6 + 2 * i32::from(train_level);
-    for (idx, f) in facilities.iter().enumerate() {
-        if f.level > 0 && FacilityKind::from_index(idx)?.stat_index() == Some(stat) {
-            base += data::facility_effect(f.level, f.route)?.main_attr;
+    let (base, vital_delta, sp_base) = data::ordinary_train_base(stat, train_level)?;
+    let mut values = [0i32; 5];
+    for (i, slot) in values.iter_mut().enumerate() {
+        let b = base[i];
+        if b > 0 {
+            let up = b as i64 * i64::from(upper_bps) / i64::from(BPS_ONE);
+            *slot = b + up as i32;
         }
     }
-    let upper = base.saturating_mul(upper_bps as i32) / BPS_ONE as i32;
-    let mut values = [0i32; 5];
-    values[stat] = base + upper;
-    Ok(Stats {
-        values,
-        skill_pt: 2,
-    })
+    let sp_up = i64::from(sp_base) * i64::from(upper_bps) / i64::from(BPS_ONE);
+    let skill_pt = sp_base + sp_up as i32;
+    Ok((Stats { values, skill_pt }, vital_delta))
 }
 
-/// 岛训后置：全队羁绊（普通卡 +10、塔克 +7，爱娇 +2）。
+/// 岛训后置：全队羁绊（普通卡 +10、塔克 +7，爱娇 +2），封顶 100。
 pub fn island_train_bond_gain(cards: &mut [crate::types::SupportCard; 6]) {
     for card in cards.iter_mut() {
         let base = if card.is_tucker() { 7 } else { 10 };
         let bonus = if card.aikyo { 2 } else { 0 };
-        card.friendship += base + bonus;
+        card.friendship = (card.friendship + base + bonus).min(100);
     }
 }
 
@@ -191,11 +192,12 @@ mod tests {
     }
 
     #[test]
-    fn normal_train_targets_one_stat() {
-        let facilities = [Facility::new(); 6];
-        let gain = normal_train_gain(&facilities, 1, 0, 0).unwrap();
-        assert_eq!(gain.values[0], 8);
-        assert_eq!(gain.values[1], 0);
+    fn normal_train_uses_verified_base_table() {
+        let (gain, vital) = normal_train_gain(1, 0, 0).unwrap();
+        // 速度 Lv1：速 12 / 力 1 / 技能Pt 6 / 体力 -20。
+        assert_eq!(gain.values, [12, 0, 1, 0, 0]);
+        assert_eq!(gain.skill_pt, 6);
+        assert_eq!(vital, -20);
     }
 
     #[test]
