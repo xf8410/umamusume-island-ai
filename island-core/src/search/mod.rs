@@ -91,6 +91,21 @@ impl Default for ScoreWeights {
 }
 
 impl ScoreWeights {
+    /// GA 调参定稿的推荐权重：在 4 个独立种子上相对 CEM 的 W2 再 +75~92 分
+    /// （score，配对 z≈4），rollout 持平或略升；相对默认权重约 +2.7k（score）。
+    pub const RECOMMENDED: ScoreWeights = ScoreWeights {
+        skill_pt_value: 2.2662,
+        bond_value: 62.6677,
+        failure_penalty: 1.0108,
+        devpt_value: 0.9822,
+        island_bond_value: 61.9420,
+        rest_vital_value: 31.2692,
+        rest_target_vital: 62.1075,
+        tucker_value: 305.8348,
+        optional_race_value: 74.1536,
+        island_bonus: -166.1870,
+    };
+
     /// 解析 `key=value,...` 形式的权重覆盖；未列出的项保持默认值。
     pub fn parse(s: &str) -> Result<Self, String> {
         let mut w = Self::default();

@@ -1,6 +1,7 @@
 //! 剧本配置：塔克等级、初始资源、搜索预算等可调参数。
 
 use crate::data::{card, TuckerTier};
+use crate::types::Route;
 use crate::IslandResult;
 
 /// 开局继承的蓝因子（一个谱系来源一项；`stars = 0` 表示未编入）。
@@ -61,6 +62,13 @@ pub struct IslandConfig {
     pub deck_ids: [u32; crate::NUM_CARDS],
     /// 开局继承蓝因子（6 个谱系来源）。默认满破 3★ 谱系。
     pub blue_factors: [BlueFactor; 6],
+    /// 建设计划设施优先级（数值越大越优先；下标为设施索引）。
+    ///
+    /// 默认 `[4, 3, 0, 5, 1, 2]`（根性 > 速度 > 耐力 > 海之家 > 智力 > 力量），
+    /// 可由策略/参数搜索覆盖以评估建设路线与排序收益。
+    pub plan_priority: [u8; crate::NUM_FACILITIES],
+    /// 训练设施 Lv3 锁定的建设路线（默认熟练路线）。
+    pub plan_route: Route,
 }
 
 impl Default for IslandConfig {
@@ -79,6 +87,8 @@ impl Default for IslandConfig {
             trainee_rarity: 5,
             deck_ids: card::DEFAULT_DECK_IDS,
             blue_factors: DEFAULT_BLUE_FACTORS,
+            plan_priority: crate::game::plan::DEFAULT_PLAN_PRIORITY,
+            plan_route: crate::game::plan::DEFAULT_PLAN_ROUTE,
         }
     }
 }

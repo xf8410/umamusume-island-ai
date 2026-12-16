@@ -22,7 +22,9 @@
 - 对比：`island-tools compare` 新增 `--a-weights` / `--b-weights`，可对任意两套
   `ScoreWeights`（score / rollout 策略）做同种子 CRN 配对差与标准误。
 
-## 3. 参数范围与最终权重
+## 3. 参数范围与 CEM 权重（W2）
+
+> 本节保留 CEM 第二轮的 W2 作为历史基线；最终推荐权重已更新为 GA 的 W4，见 §5.3。
 
 | 参数 | 默认 | 搜索范围 | 调参后（W2） |
 | :--- | ---: | ---: | ---: |
@@ -140,11 +142,37 @@ W3 在 rollout 上一致低于 W2（三个种子均为负，约 2σ），且对�
 会被长程展开放大；W3 把 `devpt_value` 压到 0.18、`island_bonus` 调成负值，削弱了
 基策略对发展 Pt 和岛训的偏好。
 
-结论：
-- **score 场景**：W2 与 W3 等价（450 分/万级差距不显著），任选其一都可；
-- **rollout 场景**：W2 更稳，继续作为推荐的基策略权重；
-- CEM 三轮复现（不同训练集/种子）都落在约 46.5k 的同一平台，进一步确认调参收益
+CEM 阶段结论：
+- **score 场景**：W2 与 W3 等价（差异不显著），任选其一都可；
+- **rollout 场景**：W2 更稳；
+- CEM 三轮复现（不同训练集/种子）都落在约 46.5k 的同一平台，确认调参收益
   +2.6k 是真实且可泛化的，但平台内选点需用 rollout 下游指标裁决。
+
+### 5.3 GA 调参与推荐权重更新
+
+为验证 CEM 的平台是否受算法限制，新增 `island-tools ga`（锦标赛选择 + 算术交叉 +
+高斯变异 + 精英保留），使用与 CEM 相同的搜索空间与独立验证种子块。
+
+训练：`--games 2000 --seed 1500001 --iters 20 --pop 24 --elite 6`，
+训练集 44,024.1 → 46,737.5（+2,713.4）。GA 权重（W4）：
+
+```
+skill_pt_value=2.2662,bond_value=62.6677,failure_penalty=1.0108,devpt_value=0.9822,island_bond_value=61.9420,rest_vital_value=31.2692,rest_target_vital=62.1075,tucker_value=305.8348,optional_race_value=74.1536,island_bonus=-166.1870
+```
+
+GA（W4）相对 CEM 的 W2，在 4 个独立种子上同种子配对（各 5000 局）：
+
+| 种子 | W4 − W2 |
+| :--- | ---: |
+| 42 | +82.7 ± 19.4 |
+| 777 | +92.5 ± 19.8 |
+| 314159 | +82.7 ± 19.6 |
+| 12345 | +75.0 ± 19.5 |
+
+四个种子方向一致、z≈4；rollout 上 W4 − W2 = +17.2 ± 46.6（seed 42，500 局）与
++136.9 ± 75.7（seed 777，200 局），不劣且略升。因此把 `ScoreWeights::RECOMMENDED`
+更新为 GA 权重。相对默认权重：score +2,720.9（seed 42 × 1000）、rollout +1,297.6
+（seed 42 × 200）。
 
 ## 6. 复现
 
@@ -160,13 +188,16 @@ cargo run --release --offline --bin island-tools -- compare \
   --a-weights "skill_pt_value=2.2625,bond_value=26.8537,failure_penalty=0.7275,devpt_value=0.1772,island_bond_value=23.2949,rest_vital_value=31.3842,rest_target_vital=70.2495,tucker_value=199.6112,optional_race_value=35.9006,island_bonus=-74.4069" \
   --b-weights "skill_pt_value=2.9087,bond_value=47.0340,failure_penalty=0.7695,devpt_value=0.3997,island_bond_value=22.0284,rest_vital_value=38.6223,rest_target_vital=63.0866,tucker_value=255.5432,optional_race_value=105.3301,island_bonus=81.1053"
 
-# score 调参复核
-cargo run --release --offline --bin island -- batch --policy score --games 1000 --seed 42 \
-  --weights "skill_pt_value=2.9087,bond_value=47.0340,failure_penalty=0.7695,devpt_value=0.3997,island_bond_value=22.0284,rest_vital_value=38.6223,rest_target_vital=63.0866,tucker_value=255.5432,optional_race_value=105.3301,island_bonus=81.1053"
+# GA 调参
+cargo run --release --offline --bin island-tools -- ga \
+  --games 2000 --iters 20 --pop 24 --elite 6 --seed 1500001 \
+  --val-games 2000 --rollout-games 200
 
-# rollout 调参复核
-cargo run --release --offline --bin island -- batch --policy rollout --games 500 --seed 42 \
-  --weights "skill_pt_value=2.9087,bond_value=47.0340,failure_penalty=0.7695,devpt_value=0.3997,island_bond_value=22.0284,rest_vital_value=38.6223,rest_target_vital=63.0866,tucker_value=255.5432,optional_race_value=105.3301,island_bonus=81.1053"
+# 推荐权重（GA）score / rollout 复核
+cargo run --release --offline --bin island -- batch --policy score --games 1000 --seed 42 \
+  --weights "skill_pt_value=2.2662,bond_value=62.6677,failure_penalty=1.0108,devpt_value=0.9822,island_bond_value=61.9420,rest_vital_value=31.2692,rest_target_vital=62.1075,tucker_value=305.8348,optional_race_value=74.1536,island_bonus=-166.1870"
+cargo run --release --offline --bin island -- batch --policy rollout --games 200 --seed 42 \
+  --weights "skill_pt_value=2.2662,bond_value=62.6677,failure_penalty=1.0108,devpt_value=0.9822,island_bond_value=61.9420,rest_vital_value=31.2692,rest_target_vital=62.1075,tucker_value=305.8348,optional_race_value=74.1536,island_bonus=-166.1870"
 ```
 
 ## 7. 注意

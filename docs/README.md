@@ -18,6 +18,8 @@
 | [mechanism.md](mechanism.md) | 无人岛机制建模：剧本总览 / 建设计划与设施 / 发展 Pt 与发券 / 岛训练 SS / 岛合宿 / 半年评价会 / PJ 与链接角色 / 塔克 / 固定事件与结局 | `island-core` 纯函数与数据表的建模依据；含关键数值表与「→ 建模映射」 |
 | [roadmap.md](roadmap.md) | 算法演进路线图：Phase 0–3 目标 / Gate / 算法 / 学术依据；含「骏大祭 vs 无人岛」剧本差异警示 | 算法借鉴与迁移的路线图；Stop/Go 门禁 |
 | [verification.md](verification.md) | 机制核对报告（机制说明 / UmaAiSharp 实包证据 / master.mdb，含 CI Android master 与 dump.cs 补核）：一致性矩阵、已修正偏差、未建模项 | 数值口径的参考依据（非独立三重验证） |
+| [handwritten-iteration.md](handwritten-iteration.md) | 手写逻辑迭代、GA 调参、参考仓库做法与分数上限分析 | 策略迭代与硬守门 |
+| [golden_baselines.md](golden_baselines.md) | 黄金整局快照、批量分数基线与 `island-tools gate` 硬守门 | CI/回归守门 |
 | [cem-onepager.md](cem-onepager.md) | ScorePolicy 权重 CEM 调参一页结论：结果、推荐权重、接入建议 | 团队同步/评审 |
 | [experiment-cem.md](experiment-cem.md) | ScorePolicy 权重 CEM 调参实验：可调参数、搜索范围、两轮结果、泛化验证与 rollout 迁移 | 实验记录与复现命令（实验仓 `umamusume-island-ai-exp`） |
 | [performance.md](performance.md) | 单局耗时与批量吞吐优化记录：基线热点、已落地优化、配对测量与逐位一致验收 | 性能改造与复现命令（沿用 umaai-matsuri 优化方法） |

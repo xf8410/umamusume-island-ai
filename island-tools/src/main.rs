@@ -1,6 +1,7 @@
 //! `island-tools` 外围工具入口：配对比较与 ScoreWeights 的 CEM 调参。
 
 mod cem;
+mod gate;
 
 use island_ai::PolicyKind;
 use island_core::config::IslandConfig;
@@ -39,6 +40,8 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cmd {
         "cem" => cem::run(&args)?,
+        "ga" => cem::run_ga(&args)?,
+        "gate" => gate::run(&args)?,
         "compare" => {
             // 同种子 CRN 配对比较：默认 greedy vs random，可用 --a/--b 指定。
             let a_kind = PolicyKind::parse(flag("--a").as_deref().unwrap_or("greedy"))?;
@@ -103,9 +106,10 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "--help" | "help" => {
             println!(
-                "用法: island-tools [compare|cem] [--a 策略] [--b 策略] [--a-weights K=V,...] [--b-weights K=V,...] [--games N] [--seed N]"
+                "用法: island-tools [compare|cem|ga|gate] [--a 策略] [--b 策略] [--a-weights K=V,...] [--b-weights K=V,...] [--games N] [--seed N]"
             );
-            println!("cem 参数: --games N --iters N --pop N --elite N --seed N --val-seed N --val-games N --rollout-games N");
+            println!("gate 参数: --baselines PATH --tol 容差(默认0.005)");
+            println!("cem/ga 参数: --games N --iters N --pop N --elite N --seed N --val-seed N --val-games N --rollout-games N");
             println!("策略: random | greedy | refined | race | score | rollout");
         }
         other => return Err(format!("未知命令: {other}").into()),

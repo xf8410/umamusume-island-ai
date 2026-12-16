@@ -3,6 +3,7 @@
 use island_ai::PolicyKind;
 use island_core::config::IslandConfig;
 use island_core::search::{DecisionPolicy, ScorePolicy, ScoreWeights};
+use island_core::types::Route;
 use island_sim::{crn_seeds, run_game, run_game_with_trace, run_many};
 
 fn main() {
@@ -49,6 +50,24 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         .position(|a| a == "--trainee")
         .and_then(|i| args.get(i + 1))
         .and_then(|s| s.parse::<u32>().ok());
+    let plan_priority = args
+        .iter()
+        .position(|a| a == "--priority")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| parse_priority(s))
+        .transpose()?;
+    let plan_route = args
+        .iter()
+        .position(|a| a == "--route")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| match s.as_str() {
+            "instinct" => Ok(Route::Instinct),
+            "proficiency" => Ok(Route::Proficiency),
+            _ => Err::<Route, Box<dyn std::error::Error>>(
+                "--route 仅支持 instinct / proficiency".into(),
+            ),
+        })
+        .transpose()?;
 
     let policy = PolicyKind::parse(policy_name)?;
     let weights = args
@@ -66,6 +85,12 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(id) = trainee {
         cfg.trainee_card_id = id;
+    }
+    if let Some(p) = plan_priority {
+        cfg.plan_priority = p;
+    }
+    if let Some(r) = plan_route {
+        cfg.plan_route = r;
     }
 
     let tuned: Option<Box<dyn DecisionPolicy>> = match (weights, policy) {
@@ -155,7 +180,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "--help" | "help" => {
             println!(
-                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score|rollout] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID] [--weights key=value,...]"
+                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score|rollout] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID] [--weights key=value,...] [--priority p0,p1,p2,p3,p4,p5] [--route instinct|proficiency]"
             );
         }
         other => {
@@ -163,6 +188,27 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+/// 解析 `--priority` 的 6 个逗号分隔整数优先级（0..=255）。
+fn parse_priority(
+    s: &str,
+) -> Result<[u8; island_core::NUM_FACILITIES], Box<dyn std::error::Error>> {
+    let vals: Vec<u8> = s
+        .split(',')
+        .map(|part| part.trim().parse::<u8>())
+        .collect::<Result<_, _>>()?;
+    if vals.len() != island_core::NUM_FACILITIES {
+        return Err(format!(
+            "--priority 需要 {} 个整数，实际 {}",
+            island_core::NUM_FACILITIES,
+            vals.len()
+        )
+        .into());
+    }
+    let mut out = [0u8; island_core::NUM_FACILITIES];
+    out.copy_from_slice(&vals);
+    Ok(out)
 }
 
 /// 解析 `--deck` 的 6 个逗号分隔卡号。

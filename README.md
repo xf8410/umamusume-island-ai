@@ -86,13 +86,24 @@ cargo run --release --offline --bin island-tools -- compare --a race --b greedy 
 # Phase 2：1-ply Race + CRN + D-ARC 搜索策略
 cargo run --release --offline --bin island -- batch --policy race --games 100 --seed 777
 
+# 使用 CEM/GA 调参权重（推荐：GA）
+cargo run --release --offline --bin island -- batch --policy score --games 1000 --seed 42 \
+  --weights "skill_pt_value=2.2662,bond_value=62.6677,failure_penalty=1.0108,devpt_value=0.9822,island_bond_value=61.9420,rest_vital_value=31.2692,rest_target_vital=62.1075,tucker_value=305.8348,optional_race_value=74.1536,island_bonus=-166.1870"
+
+# 建设优先级 / 路线（默认 根性>速度>耐力>海之家>智力>力量，熟练路线）
+cargo run --release --offline --bin island -- batch --policy score --games 1000 --seed 42 \
+  --priority "4,3,0,5,1,2" --route proficiency
+
+# 硬守门：分数基线 + 确定性 + rollout 改进不变量
+cargo run --release --offline -p island-tools --bin island-tools -- gate
+
 # 查看 CLI 帮助
 cargo run --release --offline --bin island -- --help
 ```
 
 CLI 能跑完整 78 回合并输出终局评分、五维、5 次评价会档位与分位数分布。
 `--policy` 支持 `greedy`（训练相对最弱属性）、`refined`（Phase 1 用券时机感知）、`score`（终局分即时贪心）、`rollout`（以 score 为基策略的 1-ply 确定性 Rollout）、`race`（Phase 2：1-ply Race + CRN + D-ARC）与 `random`；
-`--seed` 控制确定性 RNG（同种子可复现）。`island-core::stats` 提供 `ucvar_alpha` 等风险统计供 Phase 2 复用。
+`--seed` 控制确定性 RNG（同种子可复现）。`--weights` 可覆盖 `ScorePolicy` 的 10 个估值权重，`--priority` / `--route` 可覆盖建设优先级与路线。`island-core::stats` 提供 `ucvar_alpha` 等风险统计供 Phase 2 复用。
 
 ## 6. 开发验收命令
 
@@ -111,6 +122,9 @@ RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --offline --workspac
 # 4. 格式与静态检查
 cargo fmt --all -- --check
 cargo clippy --offline --workspace --all-targets -- -D warnings
+
+# 5. 硬守门（分数基线/确定性/rollout 改进；CI 自动执行）
+cargo run --release --offline -p island-tools --bin island-tools -- gate
 ```
 
 **Phase 0 验收标准**：`island-sim` 能在纯函数规则下跑完整 78 回合状态机，输出一局终局评分；规则表与机制文档一致。
