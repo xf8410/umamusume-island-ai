@@ -139,8 +139,8 @@
 
 | 项 | 落点 | 说明 |
 | :--- | :--- | :--- |
-| rollout 原语 | `island-sim::{rollout_from_state, rollout_after_action}` | 从中间局面克隆后跑完剩余回合；同局面 clone 天然共享 RNG 起点（CRN 近似）。 |
-| 1-ply Race + D-ARC | `island-ai::race::RacePolicy` | 候选按贪心优先级截断（默认 5），每候选 8 次 rollout，`J_λ = (1−λ)·mean + λ·UCVaR_α`（λ=0.3, α=0.25）取最大。 |
+| rollout 原语 | `island-sim::{rollout_from_state, rollout_after_action, rollout_after_action_with_seed}` | 从中间局面克隆后跑完剩余回合；默认共享 RNG 起点，`with_seed` 版本允许覆盖随机源种子做跨种子蒙特卡洛评估（同 slot 候选共享派生种子，保持 CRN 配对）。 |
+| 1-ply Race + D-ARC | `island-ai::race::RacePolicy` | 候选按贪心优先级截断（默认 5），每候选 8 次跨种子 rollout（8 个独立派生槽位，方差>0），`J_λ = (1−λ)·mean + λ·UCVaR_α`（λ=0.3, α=0.25）取最大。 |
 | 配对比较 | `island-tools compare --a race --b greedy` | 输出 P50/P95/P99、胜局数、配对差均值 ± 标准误。 |
 
 **Gate 结果**（100 局，`--games 100`）：

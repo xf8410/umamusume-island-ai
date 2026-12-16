@@ -2,9 +2,10 @@
 //!
 //! 在 `Stage::Train` 的决策点上：
 //! 1. 取合法动作，按贪心优先级截断出至多 `candidates` 个候选；
-//! 2. 每个候选在**同一局面克隆**上按 `rollouts` 次完整 rollout（`rollout_after_action`），
-//!    同槽位的不同候选共享同一 RNG 起点，构成 CRN 配对；同候选每次 rollout 为同一
-//!    确定性纯函数（同局面 + 同种子），样本值相同，实现上只算一次并复制成 `rollouts` 个样本；
+//! 2. 每个候选在**同一局面克隆**上做 `rollouts` 次跨种子完整 rollout
+//!    （`rollout_after_action_with_seed`）；同一槽位（slot）的所有候选共享同一个
+//!    派生种子，构成 CRN 配对；不同 slot 使用不同种子，使样本来自真实分布而非
+//!    单点复制（避免方差恒 0 导致 UCVaR 退化为均值、λ/α 空转）；
 //! 3. 每候选回传终局分样本，按 D-ARC 复合目标 `J_λ = (1−λ)·mean + λ·UCVaR_α` 裁决，
 //!    取 J 最大者。
 
@@ -82,15 +83,19 @@ impl DecisionPolicy for RacePolicy {
         cands.sort_by_key(|&a| greedy_priority(game, a));
         cands.truncate(self.config.candidates.max(1));
 
-        // CRN 配对下同一候选的每次 rollout 状态/RNG 起点完全相同：
-        // `rollout_after_action` 是 `(局面, 动作, 种子)` 的纯函数，重复 rollout
-        // 产生同一终局分。先算一次候选终局分，再按 `rollouts` 复制成原样本向量，
-        // 与逐次 rollout 的 `risk_objective` 输入逐位一致（对齐 matsuri「收口重复计算」）。
+        // 跨种子 rollout：每个 slot 用独立的派生子种子，候选之间共享同一 slot
+        // 种子（CRN 配对）；同一 slot 内不同候选的随机流对齐，样本方差反映真实
+        // 随机性，而不是同名种子的单点复制。
         let rollouts = self.config.rollouts.max(1);
+        let base_seed = game.config.seed ^ (game.turn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let eval_candidate = |cand: Action| -> IslandResult<f64> {
-            let r = island_sim::rollout_after_action(game, cand, &GreedyPolicy)?;
-            let score = f64::from(r.final_score);
-            let scores = vec![score; rollouts];
+            let mut scores = Vec::with_capacity(rollouts);
+            for slot in 0..rollouts {
+                let seed = island_core::rng::seed_at(base_seed, slot as u64);
+                let r =
+                    island_sim::rollout_after_action_with_seed(game, cand, &GreedyPolicy, seed)?;
+                scores.push(f64::from(r.final_score));
+            }
             risk_objective(&scores, self.config.lambda, self.config.alpha)
         };
 
@@ -153,7 +158,10 @@ mod tests {
     }
 
     #[test]
-    fn race_rollout_count_does_not_change_decision() {
+    fn cross_seed_rollouts_have_variance_and_activate_risk() {
+        use island_core::rng::seed_at;
+        use island_core::stats::{mean, stddev, ucvar_alpha};
+
         let mut g = IslandGame::new(IslandConfig {
             seed: 0,
             ..Default::default()
@@ -164,21 +172,58 @@ mod tests {
         g.phase = island_core::game::phase_for_turn(24);
         g.tickets = 1;
         g.tucker_met = true;
-        let one = RacePolicy {
-            config: RaceConfig {
-                rollouts: 1,
-                candidates: 4,
-                ..Default::default()
-            },
+        g.ensure_panel();
+        let base = g.config.seed ^ (g.turn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut scores = Vec::new();
+        for slot in 0..8u64 {
+            let r = island_sim::rollout_after_action_with_seed(
+                &g,
+                Action::Train(0),
+                &GreedyPolicy,
+                seed_at(base, slot),
+            )
+            .unwrap();
+            scores.push(f64::from(r.final_score));
+        }
+        assert!(stddev(&scores) > 0.0, "跨种子 rollout 必须产生非退化分布");
+        let m = mean(&scores);
+        let u = ucvar_alpha(&scores, 0.25).unwrap();
+        assert!((u - m).abs() > 1e-6, "UCVaR 必须区别于均值");
+        assert!((risk_objective(&scores, 0.0, 0.25).unwrap() - m).abs() < 1e-9);
+        assert!((risk_objective(&scores, 1.0, 0.25).unwrap() - u).abs() < 1e-9);
+    }
+
+    #[test]
+    fn risk_lambda_changes_decision() {
+        let mut g = IslandGame::new(IslandConfig {
+            seed: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        g.turn = 30;
+        g.stage = Stage::Train;
+        g.phase = island_core::game::phase_for_turn(30);
+        g.tickets = 1;
+        g.tucker_met = true;
+        let base = RaceConfig {
+            rollouts: 8,
+            candidates: 5,
+            alpha: 0.25,
+            lambda: 0.0,
         };
-        let many = RacePolicy {
+        let mean_action = RacePolicy { config: base }.decide(&g).unwrap();
+        let tail_action = RacePolicy {
             config: RaceConfig {
-                rollouts: 8,
-                candidates: 4,
-                ..Default::default()
+                lambda: 1.0,
+                ..base
             },
-        };
-        assert_eq!(one.decide(&g).unwrap(), many.decide(&g).unwrap());
+        }
+        .decide(&g)
+        .unwrap();
+        assert_ne!(
+            mean_action, tail_action,
+            "跨种子样本下 λ 应从纯均值切换到右尾目标并改变决策"
+        );
     }
 
     #[test]

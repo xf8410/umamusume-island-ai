@@ -327,6 +327,28 @@ pub fn rollout_after_action(
     rollout_from_state(g, policy)
 }
 
+/// 在 `game` 上应用 `action` 后，用替换后的随机源种子 rollout 到终局。
+///
+/// 用于 1-ply 搜索的跨种子蒙特卡洛评估：克隆局面后覆盖 `config.seed` 与主
+/// 随机流（当前回合已缓存的面板保持不变，后续回合按新种子重抽），再应用动作
+/// 并推进到终局。相同 `(局面, 动作, seed)` 仍是确定性纯函数；同一决策点对
+/// 不同候选使用同一组 `seed` 即构成 CRN 配对。
+pub fn rollout_after_action_with_seed(
+    game: &IslandGame,
+    action: Action,
+    policy: &dyn DecisionPolicy,
+    seed: u64,
+) -> IslandResult<RunResult> {
+    let mut g = game.clone();
+    g.config.seed = seed;
+    g.rng = island_core::rng::Rng::new(seed);
+    apply_action(&mut g, action)?;
+    if g.stage == Stage::Train {
+        g.advance_stage()?;
+    }
+    rollout_from_state(g, policy)
+}
+
 /// 跑一局并同时记录决策轨迹（供复盘）。
 pub fn run_game_with_trace(
     config: IslandConfig,

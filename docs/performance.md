@@ -85,7 +85,7 @@
   stats / grades / 动作计数` 在优化前后逐项一致。
 - **测试**：全量 `cargo test --offline --workspace` 通过（含新增
   `decimal_exponent_matches_log10_floor`、`plan_skills_budget_paths_keep_invariants`、
-  `run_many_parallel_matches_sequential`、`race_rollout_count_does_not_change_decision`）。
+  `run_many_parallel_matches_sequential`）。
 - 临时微基准 / 等价对比程序（`island-cli/examples/{prof,equiv,dpbench,state}.rs`）
   已按「测量探针不进仓」清理。
 
@@ -106,3 +106,24 @@ ISLAND_THREADS=5 /usr/bin/time -f "%e s" ./target/release/island batch --policy 
   事件/阶段推进与发牌开销，可继续收口面板预抽与 `legal_actions` 分配。
 - 若后续需要单局 race 更快的串行搜索，可引入标准库持久工作线程池（避免逐决策 spawn），
   复用批量并行思路而不引入外部依赖。
+
+## 6. 行为修正：Race 跨种子重掷（2026-12-16）
+
+此前 Race 的 `rollouts` 次采样使用同一局面 + 同一 RNG，是确定性纯函数的重复；
+实现上只算一次并复制成 `vec![score; rollouts]`，导致样本方差恒为 0、UCVaR 退化为均值、
+λ/α 空转。现改为每个 slot 派生不同种子（`rollout_after_action_with_seed`），同一 slot
+下各候选仍共享同一派生种子以保持 CRN 配对；当前回合已发面板保持固定，后续随机流按
+slot 种子重掷。
+
+- **分布检验**：8 个 slot 的终局分标准差 > 0，`UCVaR_0.25 != mean`（单测
+  `cross_seed_rollouts_have_variance_and_activate_risk`）。
+- **λ 敏感度**：30 个构造局面扫描中，`λ=0`（纯均值）与 `λ=1`（纯 UCVaR，α=0.25）
+  有 19 个局面动作翻转；α=0.25 与 0.05 有 10 个翻转；`risk_lambda_changes_decision`
+  固定 seed=0 / turn=30 的翻转用例。
+- **批量对比**（`batch --policy race --games 300 --seed 777`，5 线程）：
+  旧均值 35,832.7 / P50 35,813 / P90 38,299 / P99 40,241 / MAX 40,749；
+  新均值 37,698.9（+5.2%）/ P50 37,529 / P90 40,625（+6.1%）/ P99 43,572（+8.3%）/
+  MAX 46,179；300 局耗时约 11.5 s（此前单次 rollout 复制路径约 1.4 s）。
+- 权衡：Race 单局耗时约为原来的 8 倍（默认 8 次独立 rollout），换来风险裁决真正生效与
+  右尾提升；`race` 单局耗时仍高于 `score` 策略（300 局约 0.1 s），若追求吞吐仍优先用
+  `score`，`race` 用于冲右尾/验证风险偏好。
