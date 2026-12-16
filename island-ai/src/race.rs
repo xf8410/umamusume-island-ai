@@ -88,11 +88,12 @@ impl DecisionPolicy for RacePolicy {
         // 随机性，而不是同名种子的单点复制。
         let rollouts = self.config.rollouts.max(1);
         let base_seed = game.config.seed ^ (game.turn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let base_policy = ScorePolicy::default();
         let eval_candidate = |cand: Action| -> IslandResult<f64> {
             let mut scores = Vec::with_capacity(rollouts);
             for slot in 0..rollouts {
                 let seed = island_core::rng::seed_at(base_seed, slot as u64);
-                let r = island_sim::rollout_after_action_with_seed(game, cand, &ScorePolicy, seed)?;
+                let r = island_sim::rollout_after_action_with_seed(game, cand, &base_policy, seed)?;
                 scores.push(f64::from(r.final_score));
             }
             risk_objective(&scores, self.config.lambda, self.config.alpha)

@@ -2,6 +2,7 @@
 
 use island_ai::PolicyKind;
 use island_core::config::IslandConfig;
+use island_core::search::{DecisionPolicy, ScorePolicy, ScoreWeights};
 use island_sim::{crn_seeds, run_game, run_game_with_trace, run_many};
 
 fn main() {
@@ -50,6 +51,12 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|s| s.parse::<u32>().ok());
 
     let policy = PolicyKind::parse(policy_name)?;
+    let weights = args
+        .iter()
+        .position(|a| a == "--weights")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| ScoreWeights::parse(s))
+        .transpose()?;
     let mut cfg = IslandConfig {
         seed,
         ..Default::default()
@@ -61,9 +68,20 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.trainee_card_id = id;
     }
 
+    let tuned: Option<Box<dyn DecisionPolicy>> = match (weights, policy) {
+        (Some(w), PolicyKind::Score) => Some(Box::new(ScorePolicy::new(w))),
+        (Some(w), PolicyKind::Rollout) => {
+            Some(Box::new(island_ai::rollout::RolloutPolicy::with_weights(w)))
+        }
+        (Some(_), _) => return Err("--weights 仅支持 score / rollout".into()),
+        (None, _) => None,
+    };
+    let built = policy.build();
+    let policy_ref: &dyn DecisionPolicy = tuned.as_deref().unwrap_or(built);
+
     match cmd {
         "run" => {
-            let (result, stats) = run_game(cfg, policy.build())?;
+            let (result, stats) = run_game(cfg, policy_ref)?;
             println!("=== 单局结果 ===");
             println!("策略: {} | 种子: {}", policy.name(), seed);
             println!("终局评价点: {}", result.final_score);
@@ -101,7 +119,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "batch" => {
             let seeds = crn_seeds(seed, games.max(1));
-            let results = run_many(cfg, policy.build(), &seeds)?;
+            let results = run_many(cfg, policy_ref, &seeds)?;
             let mut scores: Vec<i32> = results.iter().map(|r| r.final_score).collect();
             scores.sort_unstable();
             let n = scores.len();
@@ -120,7 +138,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         "trace" => {
-            let (result, _, trace) = run_game_with_trace(cfg, policy.build())?;
+            let (result, _, trace) = run_game_with_trace(cfg, policy_ref)?;
             eprintln!(
                 "轨迹: {} 条决策，终局分 {}",
                 trace.entries.len(),
@@ -137,7 +155,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "--help" | "help" => {
             println!(
-                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score|rollout] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID]"
+                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score|rollout] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID] [--weights key=value,...]"
             );
         }
         other => {

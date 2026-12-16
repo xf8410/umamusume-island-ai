@@ -45,16 +45,124 @@ impl DecisionPolicy for RandomPolicy {
     }
 }
 
+/// `ScorePolicy` 的可调权重。
+///
+/// 默认值逐项复现调参前的行为；`ScoreWeights::parse` 支持
+/// `key=value,key=value` 形式的覆盖（用于 CLI 与 CEM 搜索复现）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScoreWeights {
+    /// 每点技能 Pt 的折算价值（默认 2.0）。
+    pub skill_pt_value: f64,
+    /// 训练/合宿中每张未满羁绊支援卡的价值（默认 25.0）。
+    pub bond_value: f64,
+    /// 失败率惩罚系数：`base * (1 - failure_penalty * p)`（默认 0.5）。
+    pub failure_penalty: f64,
+    /// 每点发展 Pt 的折算价值（默认 0.4）。
+    pub devpt_value: f64,
+    /// 岛训中每张未满羁绊卡的价值（默认 15.0）。
+    pub island_bond_value: f64,
+    /// 休息恢复每点体力的价值（默认 15.0）。
+    pub rest_vital_value: f64,
+    /// 休息计价的体力目标线（默认 50.0）。
+    pub rest_target_vital: f64,
+    /// 塔克外出固定估值（默认 220.0）。
+    pub tucker_value: f64,
+    /// 可选比赛固定估值（默认 140.0）。
+    pub optional_race_value: f64,
+    /// 岛训附加固定估值（默认 0.0）。
+    pub island_bonus: f64,
+}
+
+impl Default for ScoreWeights {
+    fn default() -> Self {
+        Self {
+            skill_pt_value: 2.0,
+            bond_value: 25.0,
+            failure_penalty: 0.5,
+            devpt_value: 0.4,
+            island_bond_value: 15.0,
+            rest_vital_value: 15.0,
+            rest_target_vital: 50.0,
+            tucker_value: 220.0,
+            optional_race_value: 140.0,
+            island_bonus: 0.0,
+        }
+    }
+}
+
+impl ScoreWeights {
+    /// 解析 `key=value,...` 形式的权重覆盖；未列出的项保持默认值。
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let mut w = Self::default();
+        for part in s.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let (key, val) = part
+                .split_once('=')
+                .ok_or_else(|| format!("权重项需要 key=value: {part}"))?;
+            let v: f64 = val
+                .trim()
+                .parse()
+                .map_err(|_| format!("无法解析权重值: {part}"))?;
+            if !v.is_finite() {
+                return Err(format!("权重值必须有限: {part}"));
+            }
+            match key.trim() {
+                "skill_pt_value" => w.skill_pt_value = v,
+                "bond_value" => w.bond_value = v,
+                "failure_penalty" => w.failure_penalty = v,
+                "devpt_value" => w.devpt_value = v,
+                "island_bond_value" => w.island_bond_value = v,
+                "rest_vital_value" => w.rest_vital_value = v,
+                "rest_target_vital" => w.rest_target_vital = v,
+                "tucker_value" => w.tucker_value = v,
+                "optional_race_value" => w.optional_race_value = v,
+                "island_bonus" => w.island_bonus = v,
+                _ => return Err(format!("未知权重项: {key}")),
+            }
+        }
+        Ok(w)
+    }
+
+    /// 以 `key=value,...` 形式输出当前权重（便于 CLI 复现）。
+    pub fn to_kv(self) -> String {
+        format!(
+            "skill_pt_value={:.4},bond_value={:.4},failure_penalty={:.4},devpt_value={:.4},island_bond_value={:.4},rest_vital_value={:.4},rest_target_vital={:.4},tucker_value={:.4},optional_race_value={:.4},island_bonus={:.4}",
+            self.skill_pt_value,
+            self.bond_value,
+            self.failure_penalty,
+            self.devpt_value,
+            self.island_bond_value,
+            self.rest_vital_value,
+            self.rest_target_vital,
+            self.tucker_value,
+            self.optional_race_value,
+            self.island_bonus,
+        )
+    }
+}
+
 /// 终局分导向的贪心策略：按本回合面板估算每个动作的即时属性/技能点/
 /// 发展 Pt 折算评分（扣失败期望），不依赖「最弱属性」排序。
 ///
 /// 适用于任意编成与阶段：普通训练、岛训、合宿均使用真实发牌面板与
 /// 卡面词条；塔克外出、可选赛与休息按收益近似估值。
-pub struct ScorePolicy;
+#[derive(Default)]
+pub struct ScorePolicy {
+    /// 可调估值权重；默认值即原固定常数。
+    pub weights: ScoreWeights,
+}
 
 impl ScorePolicy {
+    /// 以给定权重构造。
+    pub fn new(weights: ScoreWeights) -> Self {
+        Self { weights }
+    }
+
     /// 一次属性/技能点增益折算为终局属性分 + PT 折算分的近似增量。
-    fn gain_value(game: &IslandGame, gain: &crate::types::Stats) -> f64 {
+    fn gain_value(&self, game: &IslandGame, gain: &crate::types::Stats) -> f64 {
         let mut value = 0.0f64;
         for i in 0..5 {
             let cap = game.stat_limits[i];
@@ -64,20 +172,20 @@ impl ScorePolicy {
             let after = crate::game::scoring::status_point((cur + actual).min(cap));
             value += f64::from(after - before);
         }
-        // 技能 Pt 的评分价值：未购技时 1.88/点，购技上限略高于 1.88，暂取 2.0。
-        value + f64::from(gain.skill_pt) * 2.0
+        value + f64::from(gain.skill_pt) * self.weights.skill_pt_value
     }
 
-    fn bond_bonus(game: &IslandGame, mask: u8) -> f64 {
+    fn bond_bonus(&self, game: &IslandGame, mask: u8) -> f64 {
         game.cards
             .iter()
             .enumerate()
             .filter(|(ci, c)| (mask >> ci) & 1 != 0 && c.friendship < 80)
             .count() as f64
-            * 25.0
+            * self.weights.bond_value
     }
 
     fn train_value(
+        &self,
         game: &IslandGame,
         stat: usize,
         panel: &crate::game::panel::TrainingPanel,
@@ -99,16 +207,19 @@ impl ScorePolicy {
         let pct =
             crate::data::failure_rate_percent_with_reductions(k, game.vital, mods.reductions());
         let p = f64::from(pct.clamp(0, 100)) / 100.0;
-        let base = Self::gain_value(game, &gain);
+        let base = self.gain_value(game, &gain);
         let pt = crate::data::devpt_training(
             mods.supporters + guests,
             game.buff.devpt_bps,
             mods.friendship_eligible,
         );
-        Ok(base * (1.0 - 0.5 * p) + Self::bond_bonus(game, mask) * (1.0 - p) + f64::from(pt) * 0.4)
+        Ok(base * (1.0 - self.weights.failure_penalty * p)
+            + self.bond_bonus(game, mask) * (1.0 - p)
+            + f64::from(pt) * self.weights.devpt_value)
     }
 
     fn camp_value(
+        &self,
         game: &IslandGame,
         stat: usize,
         panel: &crate::game::panel::TrainingPanel,
@@ -129,16 +240,19 @@ impl ScorePolicy {
         let pct =
             crate::data::failure_rate_percent_with_reductions(k, game.vital, mods.reductions());
         let p = f64::from(pct.clamp(0, 100)) / 100.0;
-        let base = Self::gain_value(game, &gain);
+        let base = self.gain_value(game, &gain);
         let pt = crate::data::devpt_training(
             mods.supporters + guests,
             game.buff.devpt_bps,
             mods.friendship_eligible,
         );
-        Ok(base * (1.0 - 0.5 * p) + Self::bond_bonus(game, mask) * (1.0 - p) + f64::from(pt) * 0.4)
+        Ok(base * (1.0 - self.weights.failure_penalty * p)
+            + self.bond_bonus(game, mask) * (1.0 - p)
+            + f64::from(pt) * self.weights.devpt_value)
     }
 
     fn island_value(
+        &self,
         game: &IslandGame,
         panel: &crate::game::panel::TrainingPanel,
     ) -> IslandResult<f64> {
@@ -171,15 +285,21 @@ impl ScorePolicy {
             game.buff.devpt_bps,
             plan.ctx.outdoor_friendship,
         );
-        let bond: f64 = game.cards.iter().filter(|c| c.friendship < 80).count() as f64 * 15.0;
-        Ok(Self::gain_value(game, &gain) + bond + f64::from(pt) * 0.4)
+        let bond: f64 = game.cards.iter().filter(|c| c.friendship < 80).count() as f64
+            * self.weights.island_bond_value;
+        Ok(self.gain_value(game, &gain)
+            + bond
+            + f64::from(pt) * self.weights.devpt_value
+            + self.weights.island_bonus)
     }
 
-    fn rest_value(game: &IslandGame) -> f64 {
+    fn rest_value(&self, game: &IslandGame) -> f64 {
         let recovery = if game.phase.is_camp() { 40 } else { 20 };
-        // 体力接近 50（Lv5 训练系数 k/10）后失败率才显著下降；只对补到 50 的缺口计价。
-        let deficit = (50 - game.vital).clamp(0, game.max_vital - game.vital);
-        f64::from(deficit.min(recovery)) * 15.0
+        // 体力接近目标线（默认 50，Lv5 训练系数 k/10）后失败率才显著下降；
+        // 只对补到目标线的缺口计价。
+        let max_gain = (game.max_vital - game.vital).max(0) as f64;
+        let deficit = (self.weights.rest_target_vital - game.vital as f64).clamp(0.0, max_gain);
+        deficit.min(f64::from(recovery)) * self.weights.rest_vital_value
     }
 }
 
@@ -202,12 +322,12 @@ impl DecisionPolicy for ScorePolicy {
         let mut best_v = f64::NEG_INFINITY;
         for a in acts {
             let v = match a {
-                Action::Train(stat) => Self::train_value(game, stat, &panel)?,
-                Action::CampTrain(stat) => Self::camp_value(game, stat, &panel)?,
-                Action::IslandTrain => Self::island_value(game, &panel)?,
-                Action::Rest => Self::rest_value(game),
-                Action::TuckerOuting(_) => 220.0,
-                Action::OptionalRace => 140.0,
+                Action::Train(stat) => self.train_value(game, stat, &panel)?,
+                Action::CampTrain(stat) => self.camp_value(game, stat, &panel)?,
+                Action::IslandTrain => self.island_value(game, &panel)?,
+                Action::Rest => self.rest_value(game),
+                Action::TuckerOuting(_) => self.weights.tucker_value,
+                Action::OptionalRace => self.weights.optional_race_value,
                 Action::TargetRace => 0.0,
                 Action::EventUp | Action::EventDown => 0.0,
             };
@@ -295,5 +415,20 @@ mod tests {
         g.turn = 10;
         g.tickets = 1;
         assert_eq!(GreedyPolicy.decide(&g).unwrap(), Action::IslandTrain);
+    }
+
+    #[test]
+    fn score_weights_parse_and_roundtrip() {
+        let default = ScoreWeights::default();
+        assert_eq!(ScoreWeights::parse("").unwrap(), default);
+        let w = ScoreWeights::parse("skill_pt_value=2.5,bond_value=10,island_bonus=-20").unwrap();
+        assert_eq!(w.skill_pt_value, 2.5);
+        assert_eq!(w.bond_value, 10.0);
+        assert_eq!(w.island_bonus, -20.0);
+        assert_eq!(w.devpt_value, default.devpt_value);
+        assert_eq!(ScoreWeights::parse(&w.to_kv()).unwrap(), w);
+        assert!(ScoreWeights::parse("unknown=1").is_err());
+        assert!(ScoreWeights::parse("skill_pt_value=NaN").is_err());
+        assert!(ScoreWeights::parse("skill_pt_value").is_err());
     }
 }

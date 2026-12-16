@@ -57,8 +57,14 @@ impl PolicyKind {
                 static RACE: OnceLock<RacePolicy> = OnceLock::new();
                 RACE.get_or_init(RacePolicy::default)
             }
-            Self::Score => &ScorePolicy,
-            Self::Rollout => &rollout::RolloutPolicy,
+            Self::Score => {
+                static SCORE: OnceLock<ScorePolicy> = OnceLock::new();
+                SCORE.get_or_init(ScorePolicy::default)
+            }
+            Self::Rollout => {
+                static ROLLOUT: OnceLock<rollout::RolloutPolicy> = OnceLock::new();
+                ROLLOUT.get_or_init(rollout::RolloutPolicy::default)
+            }
         }
     }
 
