@@ -4,6 +4,7 @@ mod cem;
 
 use island_ai::PolicyKind;
 use island_core::config::IslandConfig;
+use island_core::search::{DecisionPolicy, ScorePolicy, ScoreWeights};
 use island_core::stats::{mean, paired_diff_stats, quantile};
 use island_sim::{crn_seeds, run_many};
 
@@ -42,10 +43,20 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
             // 同种子 CRN 配对比较：默认 greedy vs random，可用 --a/--b 指定。
             let a_kind = PolicyKind::parse(flag("--a").as_deref().unwrap_or("greedy"))?;
             let b_kind = PolicyKind::parse(flag("--b").as_deref().unwrap_or("random"))?;
+            let a_weights = flag("--a-weights")
+                .map(|s| ScoreWeights::parse(&s))
+                .transpose()?;
+            let b_weights = flag("--b-weights")
+                .map(|s| ScoreWeights::parse(&s))
+                .transpose()?;
             let seeds = crn_seeds(seed, games);
             let cfg = IslandConfig::default();
-            let a = run_many(cfg, a_kind.build(), &seeds)?;
-            let b = run_many(cfg, b_kind.build(), &seeds)?;
+            let a_tuned = build_tuned(a_kind, a_weights)?;
+            let b_tuned = build_tuned(b_kind, b_weights)?;
+            let a_policy: &dyn DecisionPolicy = a_tuned.as_deref().unwrap_or(a_kind.build());
+            let b_policy: &dyn DecisionPolicy = b_tuned.as_deref().unwrap_or(b_kind.build());
+            let a = run_many(cfg, a_policy, &seeds)?;
+            let b = run_many(cfg, b_policy, &seeds)?;
             let sa: Vec<f64> = a.iter().map(|r| f64::from(r.final_score)).collect();
             let sb: Vec<f64> = b.iter().map(|r| f64::from(r.final_score)).collect();
             let (diff_mean, diff_se) = paired_diff_stats(&sa, &sb);
@@ -76,15 +87,23 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
             );
             println!(
                 "配对差（{} − {}）: 均值 {:+.1}，标准误 {:.2}",
-                a_kind.name(),
-                b_kind.name(),
+                if a_weights.is_some() {
+                    "a-tuned"
+                } else {
+                    a_kind.name()
+                },
+                if b_weights.is_some() {
+                    "b-tuned"
+                } else {
+                    b_kind.name()
+                },
                 diff_mean,
                 diff_se
             );
         }
         "--help" | "help" => {
             println!(
-                "用法: island-tools [compare|cem] [--a 策略] [--b 策略] [--games N] [--seed N]"
+                "用法: island-tools [compare|cem] [--a 策略] [--b 策略] [--a-weights K=V,...] [--b-weights K=V,...] [--games N] [--seed N]"
             );
             println!("cem 参数: --games N --iters N --pop N --elite N --seed N --val-seed N --val-games N --rollout-games N");
             println!("策略: random | greedy | refined | race | score | rollout");
@@ -92,4 +111,19 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         other => return Err(format!("未知命令: {other}").into()),
     }
     Ok(())
+}
+
+/// 若给出 `ScoreWeights` 且策略为 score/rollout，则构造带权重的策略。
+fn build_tuned(
+    kind: PolicyKind,
+    weights: Option<ScoreWeights>,
+) -> Result<Option<Box<dyn DecisionPolicy>>, Box<dyn std::error::Error>> {
+    match (weights, kind) {
+        (Some(w), PolicyKind::Score) => Ok(Some(Box::new(ScorePolicy::new(w)))),
+        (Some(w), PolicyKind::Rollout) => Ok(Some(Box::new(
+            island_ai::rollout::RolloutPolicy::with_weights(w),
+        ))),
+        (Some(_), _) => Err("--a-weights/--b-weights 仅支持 score / rollout".into()),
+        (None, _) => Ok(None),
+    }
 }

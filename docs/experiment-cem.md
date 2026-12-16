@@ -19,6 +19,8 @@
   - 标准差下限为搜索区间的 1%，避免过早塌缩；
   - 目标函数为固定种子集上的均值终局分；策略评估是确定性的，因此无需重复采样；
   - 训练集与验证集使用不同种子主键。
+- 对比：`island-tools compare` 新增 `--a-weights` / `--b-weights`，可对任意两套
+  `ScoreWeights`（score / rollout 策略）做同种子 CRN 配对差与标准误。
 
 ## 3. 参数范围与最终权重
 
@@ -83,9 +85,81 @@ P95 47,500 → 49,773；P99 48,776 → 50,880。
 | 777 / 200 | 48,878.5 | **50,136.4** | +1,257.8 ± 92.6 |
 | 42 / 500 | 48,729.5 | **50,056.0** | +1,326.5 |
 
-## 5. 复现
+## 5. 第三轮 CEM（新训练集与种子）
+
+### 5.1 训练设置与收敛
+
+为确认前两轮的近优平台不是训练集偶然，第三轮同时更换训练种子与训练集规模：
+`--games 2000 --seed 1300001`（前两轮分别为 1000/1500 局、种子 500000/900001），
+`--iters 20 --pop 24 --elite 6 --val-games 2000 --rollout-games 200`。
+
+训练集均值 43,862.8 → 46,566.3（+2,703.5），第 9 轮已到 46,553，之后 11 轮仅在
++13 分内波动，说明搜索已收敛到平台区；验证集（seed=777，2000 局）为 46,554.8，
+与训练集相差仅 11.5 分，基本没有过拟合。
+
+第三轮权重（W3）：
+
+```
+skill_pt_value=2.2625,bond_value=26.8537,failure_penalty=0.7275,devpt_value=0.1772,island_bond_value=23.2949,rest_vital_value=31.3842,rest_target_vital=70.2495,tucker_value=199.6112,optional_race_value=35.9006,island_bonus=-74.4069
+```
+
+### 5.2 三组权重的交叉对比
+
+用 `island-tools compare --a score --b score --a-weights ... --b-weights ...`
+做同种子 CRN 配对（每组 1000 局），`a − b` 均值 ± 标准误：
+
+| 种子 | W3 − W2 | W3 − W1 | W2 − W1 |
+| :--- | ---: | ---: | ---: |
+| 777 | +12.4 ± 42.1 | +38.6 ± 43.9 | +26.3 ± 41.3 |
+| 20260000 | +22.8 ± 42.1 | +44.1 ± 42.8 | +21.4 ± 37.2 |
+| 42 | +33.6 ± 41.5 | +63.3 ± 43.2 | +29.7 ± 39.4 |
+| 12345 | −24.4 ± 40.9 | +42.4 ± 41.5 | +66.9 ± 39.2 |
+| 999999 | +40.7 ± 43.4 | +35.4 ± 44.9 | −5.3 ± 38.4 |
+| 314159 | −8.4 ± 42.3 | +80.6 ± 44.5 | +89.0 ± 40.1 |
+| 8675309 | +20.7 ± 42.5 | +24.8 ± 45.4 | +4.1 ± 39.1 |
+| 合并 7000 局 | +13.8 ± 16.0 | +47.0 ± 16.3 | +33.2 ± 15.3 |
+
+（合并标准误 = 单种子标准误 / √7。）
+
+三组权重在 score 上差异极小：均值分别为默认 43,943.7、W1 46,543.9、
+W2 46,577.0、W3 46,590.9（7 种子 × 1000 局）。W3 相对 W1 的 +47 约 3σ，但幅度
+只有 0.1%；W3 相对 W2 的 +13.8 不足 1σ。说明 CEM 找到的是一整片宽平台，具体
+参数点并不敏感。
+
+再把三组权重作为 `rollout` 基策略复核（`--a rollout --b rollout`）：
+
+| 种子 / 局数 | W3 均值 | W2 均值 | W3 − W2 |
+| :--- | ---: | ---: | ---: |
+| 42 / 500 | 49,928.1 | **50,056.0** | −127.9 ± 47.1 |
+| 777 / 200 | 49,976.5 | **50,136.4** | −159.9 ± 67.2 |
+| 314159 / 200 | 49,804.2 | **49,943.8** | −139.7 ± 74.9 |
+
+W3 在 rollout 上一致低于 W2（三个种子均为负，约 2σ），且对默认基线的提升也略小
+（seed 42：W3 +1,198.6 ± 61.0，W2 +1,326.5 ± 62.3）。原因是 rollout 会反复调用
+基策略估值，`devpt_value`、`island_bonus`、`optional_race_value` 等参数的微小差异
+会被长程展开放大；W3 把 `devpt_value` 压到 0.18、`island_bonus` 调成负值，削弱了
+基策略对发展 Pt 和岛训的偏好。
+
+结论：
+- **score 场景**：W2 与 W3 等价（450 分/万级差距不显著），任选其一都可；
+- **rollout 场景**：W2 更稳，继续作为推荐的基策略权重；
+- CEM 三轮复现（不同训练集/种子）都落在约 46.5k 的同一平台，进一步确认调参收益
+  +2.6k 是真实且可泛化的，但平台内选点需用 rollout 下游指标裁决。
+
+## 6. 复现
 
 ```bash
+# 第三轮 CEM（结果可逐位复现）
+cargo run --release --offline --bin island-tools -- cem \
+  --games 2000 --iters 20 --pop 24 --elite 6 --seed 1300001 \
+  --val-games 2000 --rollout-games 200
+
+# 权重配对对比（任意两套权重）
+cargo run --release --offline --bin island-tools -- compare \
+  --a rollout --b rollout --games 500 --seed 42 \
+  --a-weights "skill_pt_value=2.2625,bond_value=26.8537,failure_penalty=0.7275,devpt_value=0.1772,island_bond_value=23.2949,rest_vital_value=31.3842,rest_target_vital=70.2495,tucker_value=199.6112,optional_race_value=35.9006,island_bonus=-74.4069" \
+  --b-weights "skill_pt_value=2.9087,bond_value=47.0340,failure_penalty=0.7695,devpt_value=0.3997,island_bond_value=22.0284,rest_vital_value=38.6223,rest_target_vital=63.0866,tucker_value=255.5432,optional_race_value=105.3301,island_bonus=81.1053"
+
 # score 调参复核
 cargo run --release --offline --bin island -- batch --policy score --games 1000 --seed 42 \
   --weights "skill_pt_value=2.9087,bond_value=47.0340,failure_penalty=0.7695,devpt_value=0.3997,island_bond_value=22.0284,rest_vital_value=38.6223,rest_target_vital=63.0866,tucker_value=255.5432,optional_race_value=105.3301,island_bonus=81.1053"
@@ -95,7 +169,7 @@ cargo run --release --offline --bin island -- batch --policy rollout --games 500
   --weights "skill_pt_value=2.9087,bond_value=47.0340,failure_penalty=0.7695,devpt_value=0.3997,island_bond_value=22.0284,rest_vital_value=38.6223,rest_target_vital=63.0866,tucker_value=255.5432,optional_race_value=105.3301,island_bonus=81.1053"
 ```
 
-## 6. 注意
+## 7. 注意
 
 - 权重是在默认编成（6 张支援卡）与默认配置下调出的；换卡组后需重新调参或先验证。
 - CEM 只覆盖 `ScorePolicy` 的即时估值权重，不改变机制、动作空间与发牌逻辑。
