@@ -69,6 +69,8 @@ pub struct IslandConfig {
     pub plan_priority: [u8; crate::NUM_FACILITIES],
     /// 训练设施 Lv3 锁定的建设路线（默认熟练路线）。
     pub plan_route: Route,
+    /// 海之家最高建设等级（默认 2；凹分不点 Lv3，避免占用训练设施预算）。
+    pub sea_house_max_level: u8,
 }
 
 impl Default for IslandConfig {
@@ -89,6 +91,7 @@ impl Default for IslandConfig {
             blue_factors: DEFAULT_BLUE_FACTORS,
             plan_priority: crate::game::plan::DEFAULT_PLAN_PRIORITY,
             plan_route: crate::game::plan::DEFAULT_PLAN_ROUTE,
+            sea_house_max_level: 2,
         }
     }
 }

@@ -56,6 +56,13 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|i| args.get(i + 1))
         .map(|s| parse_priority(s))
         .transpose()?;
+    let sea_house_max = args
+        .iter()
+        .position(|a| a == "--sea-house-max")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.parse::<u8>())
+        .transpose()?
+        .map(|v| v.min(3));
     let plan_route = args
         .iter()
         .position(|a| a == "--route")
@@ -91,6 +98,9 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(r) = plan_route {
         cfg.plan_route = r;
+    }
+    if let Some(v) = sea_house_max {
+        cfg.sea_house_max_level = v;
     }
 
     let tuned: Option<Box<dyn DecisionPolicy>> = match (weights, policy) {
@@ -180,7 +190,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "--help" | "help" => {
             println!(
-                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score|rollout] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID] [--weights key=value,...] [--priority p0,p1,p2,p3,p4,p5] [--route instinct|proficiency]"
+                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score|rollout] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID] [--weights key=value,...] [--priority p0,p1,p2,p3,p4,p5] [--route instinct|proficiency] [--sea-house-max 0..=3]"
             );
         }
         other => {

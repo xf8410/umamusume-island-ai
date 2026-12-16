@@ -6,6 +6,7 @@
 
 | 文件 | 内容 |
 | :--- | :--- |
+| [HANDOFF.md](../HANDOFF.md) | 交接文档：当前状态、凹分配置、分数、待办与复现命令 | 余额/会话中断时优先阅读 |
 | [README.md](../README.md) | 项目定位、背景动机、与 umaai-matsuri 及历史仓库关系、目录结构、快速开始、验收命令、许可证 |
 | [AGENTS.md](../AGENTS.md) | 协作规则（编码前必读）：中文简洁 / 子代理 / 选型交由用户 / 做减法 / 编码前确认 / 引擎边界 / Result 优先禁 unwrap + rustdoc / deslop 测试 / Cargo 纪律 / Git 禁主动 commit-push / Agent skills |
 | [ARCHITECTURE.md](../ARCHITECTURE.md) | 六 crate 拓扑依赖图、离线 / 在线数据流、各 crate 模块落点、架构硬约束 |

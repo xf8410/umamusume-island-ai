@@ -60,7 +60,14 @@ pub fn build_plan(
     facilities: &[Facility; NUM_FACILITIES],
     route_pref: Route,
 ) -> IslandResult<Plan> {
-    build_plan_with_priority(phase, tier, facilities, route_pref, DEFAULT_PLAN_PRIORITY)
+    build_plan_with_priority(
+        phase,
+        tier,
+        facilities,
+        route_pref,
+        DEFAULT_PLAN_PRIORITY,
+        3,
+    )
 }
 
 /// 与 [`build_plan`] 相同，但使用给定的设施优先级（数值越大越优先）。
@@ -70,6 +77,7 @@ pub fn build_plan_with_priority(
     facilities: &[Facility; NUM_FACILITIES],
     route_pref: Route,
     priority: [u8; NUM_FACILITIES],
+    sea_house_max: u8,
 ) -> IslandResult<Plan> {
     let budget = data::budget_slots(phase, tier)?;
     let mut plan = Plan::new();
@@ -93,8 +101,8 @@ pub fn build_plan_with_priority(
         }
         let kind = FacilityKind::from_index(idx)?;
         let target = level + 1;
-        // 海之家最多 Lv3。
-        if kind == FacilityKind::SeaHouse && target > 3 {
+        // 海之家受配置上限约束（默认 2；凹分不点 Lv3）。
+        if kind == FacilityKind::SeaHouse && target > sea_house_max.min(3) {
             continue;
         }
         let chosen_route = route_pref;
@@ -151,6 +159,7 @@ pub fn set_plan(game: &mut IslandGame, phase: usize) -> IslandResult<()> {
         &facilities,
         game.config.plan_route,
         game.config.plan_priority,
+        game.config.sea_house_max_level,
     )?;
     Ok(())
 }
