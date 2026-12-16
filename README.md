@@ -91,7 +91,7 @@ cargo run --release --offline --bin island -- --help
 ```
 
 CLI 能跑完整 78 回合并输出终局评分、五维、5 次评价会档位与分位数分布。
-`--policy` 支持 `greedy`（训练相对最弱属性）、`refined`（Phase 1 用券时机感知）、`race`（Phase 2：1-ply Race + CRN + D-ARC）与 `random`；
+`--policy` 支持 `greedy`（训练相对最弱属性）、`refined`（Phase 1 用券时机感知）、`score`（终局分即时贪心）、`rollout`（以 score 为基策略的 1-ply 确定性 Rollout）、`race`（Phase 2：1-ply Race + CRN + D-ARC）与 `random`；
 `--seed` 控制确定性 RNG（同种子可复现）。`island-core::stats` 提供 `ucvar_alpha` 等风险统计供 Phase 2 复用。
 
 ## 6. 开发验收命令

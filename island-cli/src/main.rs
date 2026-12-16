@@ -137,7 +137,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "--help" | "help" => {
             println!(
-                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID]"
+                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score|rollout] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID]"
             );
         }
         other => {

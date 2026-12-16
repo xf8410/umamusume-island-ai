@@ -157,6 +157,24 @@
 - 耗时：race 约 36ms/局（greedy 约 0.04ms/局），100 局 3.6s。
 - `--policy greedy` / `refined` 保留为 fallback，一键可切回。
 
+### 4.6 1-ply 确定性 Rollout（2026-12-16）
+
+为突破纯即时贪心 `ScorePolicy` 的短视上限，在 `island-ai::rollout::RolloutPolicy`
+实现了以 `ScorePolicy` 为基策略的确定性 1-ply Rollout：在训练决策点对全部合法动作各做
+一次 `rollout_after_action`，取终局分最高者（`--policy rollout` / 别名 `lookahead`）。
+由 rollout 的改进保证，同种子下不劣于基策略。
+
+| 指标（1000 局） | score（seed 777） | rollout（seed 777） | score（seed 20260000） | rollout（seed 20260000） |
+| :--- | ---: | ---: | ---: | ---: |
+| 均值 | 43,924.8 | **48,758.5** | 43,906.0 | **48,677.2** |
+| P50 | 43,903 | 48,700 | 43,813 | 48,699 |
+| P90 | 46,618 | 51,007 | 46,672 | 51,015 |
+| P99 | 48,622 | 53,134 | 49,199 | 53,408 |
+
+CRN 配对（100 局，seed 777）：rollout 100/100 胜，均值差 +4,668.9 ± 172.2。
+耗时约 15 ms/局（5 线程，1000 局约 15.5 s）；同时 `RacePolicy` 的 rollout 基策略由
+`GreedyPolicy` 换成 `ScorePolicy`，300 局均值由 37,698.9 提升至 39,366.3。
+
 **本版未做的部分（留待 Phase 2.5 / Phase 3）**：IF-Paired Ω-Race 影响函数配对、PKPO / Off-Policy Ω 策略重训、ERM/超阈值效用 + Dinkelbach、TIS 预算调度 + MaxUCB。当前 `J_λ` 已含 UCVaR 右尾项，但仍是固定权重，未做 λ(s) 自适应。
 
 ---

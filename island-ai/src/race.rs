@@ -11,7 +11,7 @@
 
 use island_core::game::action::legal_actions;
 use island_core::game::IslandGame;
-use island_core::search::{DecisionPolicy, GreedyPolicy};
+use island_core::search::{DecisionPolicy, ScorePolicy};
 use island_core::stats::risk_objective;
 use island_core::types::Action;
 use island_core::{IslandError, IslandResult};
@@ -92,8 +92,7 @@ impl DecisionPolicy for RacePolicy {
             let mut scores = Vec::with_capacity(rollouts);
             for slot in 0..rollouts {
                 let seed = island_core::rng::seed_at(base_seed, slot as u64);
-                let r =
-                    island_sim::rollout_after_action_with_seed(game, cand, &GreedyPolicy, seed)?;
+                let r = island_sim::rollout_after_action_with_seed(game, cand, &ScorePolicy, seed)?;
                 scores.push(f64::from(r.final_score));
             }
             risk_objective(&scores, self.config.lambda, self.config.alpha)
@@ -137,6 +136,7 @@ impl DecisionPolicy for RacePolicy {
 mod tests {
     use super::*;
     use island_core::config::IslandConfig;
+    use island_core::search::GreedyPolicy;
     use island_core::types::Stage;
 
     #[test]

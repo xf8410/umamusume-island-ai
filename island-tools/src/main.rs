@@ -81,7 +81,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "--help" | "help" => {
             println!("用法: island-tools [compare] [--a 策略] [--b 策略] [--games N] [--seed N]");
-            println!("策略: random | greedy | refined | race");
+            println!("策略: random | greedy | refined | race | score | rollout");
         }
         other => return Err(format!("未知命令: {other}").into()),
     }

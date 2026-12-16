@@ -1,8 +1,9 @@
 //! 在线/基线决策装配层。
 //! Phase 0：random / greedy；Phase 1：refined（用券时机感知）；
-//! Phase 2：race（1-ply Race + CRN + D-ARC，见 [`race`]）。
+//! Phase 2：race（1-ply Race + CRN + D-ARC，见 [`race`]）与 rollout（1-ply 确定性 Rollout，见 [`rollout`]）。
 
 pub mod race;
+pub mod rollout;
 
 use island_core::game::action::legal_actions;
 use island_core::game::ticket::{
@@ -28,6 +29,8 @@ pub enum PolicyKind {
     Race,
     /// 终局分导向的即时收益贪心（按回合面板）。
     Score,
+    /// 以 ScorePolicy 为基策略的 1-ply 确定性 Rollout。
+    Rollout,
 }
 
 impl PolicyKind {
@@ -39,6 +42,7 @@ impl PolicyKind {
             "refined" => Ok(Self::Refined),
             "race" => Ok(Self::Race),
             "score" => Ok(Self::Score),
+            "rollout" | "lookahead" => Ok(Self::Rollout),
             _ => Err(IslandError::NoLegalAction(0)),
         }
     }
@@ -54,6 +58,7 @@ impl PolicyKind {
                 RACE.get_or_init(RacePolicy::default)
             }
             Self::Score => &ScorePolicy,
+            Self::Rollout => &rollout::RolloutPolicy,
         }
     }
 
@@ -65,6 +70,7 @@ impl PolicyKind {
             Self::Refined => "refined",
             Self::Race => "race",
             Self::Score => "score",
+            Self::Rollout => "rollout",
         }
     }
 }
@@ -143,6 +149,12 @@ mod tests {
         assert_eq!(PolicyKind::parse("random").unwrap(), PolicyKind::Random);
         assert_eq!(PolicyKind::parse("greedy").unwrap(), PolicyKind::Greedy);
         assert_eq!(PolicyKind::parse("refined").unwrap(), PolicyKind::Refined);
+        assert_eq!(PolicyKind::parse("rollout").unwrap(), PolicyKind::Rollout);
+        assert_eq!(PolicyKind::parse("lookahead").unwrap(), PolicyKind::Rollout);
+        assert_eq!(
+            PolicyKind::parse("rollout").unwrap().build().name(),
+            "rollout"
+        );
         assert_eq!(
             PolicyKind::parse("refined").unwrap().build().name(),
             "refined"
