@@ -12,7 +12,7 @@
 use island_core::game::action::legal_actions;
 use island_core::game::IslandGame;
 use island_core::search::{DecisionPolicy, ScorePolicy};
-use island_core::stats::risk_objective;
+use island_core::stats::{mean, risk_objective, stddev};
 use island_core::types::Action;
 use island_core::{IslandError, IslandResult};
 
@@ -27,15 +27,28 @@ pub struct RaceConfig {
     pub alpha: f64,
     /// 均值 / UCVaR 的混合权重 `λ`：`J = (1−λ)·mean + λ·UCVaR_α`。
     pub lambda: f64,
+    /// 是否启用中位数护栏软罚（相对纯均值首选的配对差分中位数损失）。
+    pub median_guard: bool,
+    /// 中位数护栏软罚系数 `μ`（默认 6.0，对齐 umaai-matsuri D-ARC）。
+    pub median_mu: f64,
+    /// 相对中位数护栏容差系数（乘以基准样本标准差）。
+    pub median_delta_ratio: f64,
+    /// 无法取得样本标准差时的绝对保底容差。
+    pub median_delta_floor: f64,
 }
 
 impl Default for RaceConfig {
     fn default() -> Self {
         Self {
-            rollouts: 8,
-            candidates: 5,
+            // 初始搜索从 64 提高到 128：16 次 rollout × 8 个候选。
+            rollouts: 16,
+            candidates: 8,
             alpha: 0.25,
             lambda: 0.3,
+            median_guard: true,
+            median_mu: 6.0,
+            median_delta_ratio: 0.15,
+            median_delta_floor: 150.0,
         }
     }
 }
@@ -68,6 +81,33 @@ fn greedy_priority(game: &IslandGame, action: Action) -> (u8, usize) {
     }
 }
 
+/// 候选相对基准动作在 CRN 配对交集上的差分中位数损失
+/// `max(0, Q_0.5(base − candidate))`（对齐 umaai-matsuri 的中位数护栏）。
+fn paired_median_loss(base: &[f64], cand: &[f64]) -> f64 {
+    let mut diffs: Vec<f64> = base
+        .iter()
+        .zip(cand.iter())
+        .filter_map(|(b, c)| {
+            if b.is_finite() && c.is_finite() {
+                Some(b - c)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if diffs.is_empty() {
+        return 0.0;
+    }
+    diffs.sort_by(|a, b| a.total_cmp(b));
+    let m = diffs.len();
+    let median = if m % 2 == 1 {
+        diffs[m / 2]
+    } else {
+        0.5 * (diffs[m / 2 - 1] + diffs[m / 2])
+    };
+    median.max(0.0)
+}
+
 impl DecisionPolicy for RacePolicy {
     fn decide(&self, game: &IslandGame) -> IslandResult<Action> {
         let acts = legal_actions(game)?;
@@ -88,26 +128,56 @@ impl DecisionPolicy for RacePolicy {
         // 随机性，而不是同名种子的单点复制。
         let rollouts = self.config.rollouts.max(1);
         let base_seed = game.config.seed ^ (game.turn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let base_policy = ScorePolicy::default();
-        let eval_candidate = |cand: Action| -> IslandResult<f64> {
+        let base_policy = ScorePolicy::new(island_core::search::ScoreWeights::RECOMMENDED);
+        // 先收集每个候选的完整跨种子样本，供 CRN 配对中位数护栏使用。
+        let mut rows: Vec<Vec<f64>> = Vec::with_capacity(cands.len());
+        for cand in cands.iter().copied() {
             let mut scores = Vec::with_capacity(rollouts);
             for slot in 0..rollouts {
                 let seed = island_core::rng::seed_at(base_seed, slot as u64);
                 let r = island_sim::rollout_after_action_with_seed(game, cand, &base_policy, seed)?;
                 scores.push(f64::from(r.final_score));
             }
-            risk_objective(&scores, self.config.lambda, self.config.alpha)
-        };
+            rows.push(scores);
+        }
 
-        // 候选按原顺序串行评估（单次 rollout 仅数十微秒，逐决策 spawn 线程的开销
-        // 高于并行收益；批量跑局并行由 `island-sim::run_many` 在外层按种子分块）。
-        let js: Vec<IslandResult<f64>> = cands.iter().copied().map(eval_candidate).collect();
+        // 纯均值首选作为护栏基准（engine_pick）；λ=0 时护栏不生效，保持纯均值语义。
+        let means: Vec<f64> = rows.iter().map(|r| mean(r)).collect();
+        let mut engine_pick = 0usize;
+        for (i, &m) in means.iter().enumerate() {
+            if m > means[engine_pick] {
+                engine_pick = i;
+            }
+        }
+        let sigma = stddev(&rows[engine_pick]);
+        let delta = if sigma.is_finite() && sigma > 0.0 {
+            self.config.median_delta_ratio * sigma
+        } else {
+            self.config.median_delta_floor
+        };
+        let penalty_scale = if self.config.median_guard && self.config.lambda > 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+        let base_row = &rows[engine_pick];
+
         let mut best_action = cands[0];
         let mut best_j = f64::NEG_INFINITY;
-        for (cand, j) in cands.iter().copied().zip(js) {
-            let j = j?;
-            if j > best_j {
-                best_j = j;
+        for (idx, (cand, row)) in cands.iter().copied().zip(rows.iter()).enumerate() {
+            let j = risk_objective(row, self.config.lambda, self.config.alpha)?;
+            let median_loss = if idx == engine_pick {
+                0.0
+            } else {
+                paired_median_loss(base_row, row)
+            };
+            let penalty = penalty_scale * self.config.median_mu * (median_loss - delta).max(0.0);
+            let objective = j - penalty;
+            // 平局优先纯均值首选，其次保留原候选顺序。
+            let better = objective > best_j
+                || (objective == best_j && idx == engine_pick && best_action != cands[engine_pick]);
+            if better {
+                best_j = objective;
                 best_action = cand;
             }
         }
@@ -139,6 +209,17 @@ mod tests {
     use island_core::config::IslandConfig;
     use island_core::search::GreedyPolicy;
     use island_core::types::Stage;
+
+    #[test]
+    fn median_guard_defaults_to_128_and_clips_loss() {
+        let cfg = RaceConfig::default();
+        assert_eq!(cfg.rollouts * cfg.candidates, 128);
+        assert!(cfg.median_guard);
+        assert_eq!(cfg.median_mu, 6.0);
+        // 基准比候选好 10 分：损失为 10；反过来不应产生负罚项。
+        assert!((paired_median_loss(&[100.0, 110.0], &[90.0, 100.0]) - 10.0).abs() < 1e-9);
+        assert_eq!(paired_median_loss(&[90.0, 100.0], &[100.0, 110.0]), 0.0);
+    }
 
     #[test]
     fn race_returns_legal_and_is_deterministic() {
@@ -211,6 +292,7 @@ mod tests {
             candidates: 5,
             alpha: 0.25,
             lambda: 0.0,
+            ..Default::default()
         };
         let mean_action = RacePolicy { config: base }.decide(&g).unwrap();
         let tail_action = RacePolicy {

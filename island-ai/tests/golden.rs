@@ -13,10 +13,10 @@ fn golden_score_default_seed42() {
         ..Default::default()
     };
     let (r, stats) = run_game(cfg, &ScorePolicy::default()).unwrap();
-    assert_eq!(r.final_score, 45_077);
-    assert_eq!(r.raw_score, 43_095);
-    assert_eq!(r.stats.values, [1606, 1519, 1650, 1334, 1300]);
-    assert_eq!(r.stats.skill_pt, 5726);
+    assert_eq!(r.final_score, 49_489);
+    assert_eq!(r.raw_score, 47_405);
+    assert_eq!(r.stats.values, [1772, 1574, 1685, 1368, 1300]);
+    assert_eq!(r.stats.skill_pt, 5817);
     assert_eq!(
         (
             stats.actions,
@@ -24,7 +24,7 @@ fn golden_score_default_seed42() {
             stats.island_trains,
             stats.camp_trains
         ),
-        (78, 34, 11, 13)
+        (78, 33, 11, 14)
     );
 }
 
@@ -36,10 +36,10 @@ fn golden_rollout_recommended_seed42() {
     };
     let (r, stats) =
         run_game(cfg, &RolloutPolicy::with_weights(ScoreWeights::RECOMMENDED)).unwrap();
-    assert_eq!(r.final_score, 48_923);
-    assert_eq!(r.raw_score, 46_699);
-    assert_eq!(r.stats.values, [1722, 1488, 1732, 1299, 1300]);
-    assert_eq!(r.stats.skill_pt, 5819);
+    assert_eq!(r.final_score, 50_666);
+    assert_eq!(r.raw_score, 48_574);
+    assert_eq!(r.stats.values, [1800, 1538, 1724, 1355, 1300]);
+    assert_eq!(r.stats.skill_pt, 5972);
     assert_eq!(
         (
             stats.actions,
@@ -47,6 +47,6 @@ fn golden_rollout_recommended_seed42() {
             stats.island_trains,
             stats.camp_trains
         ),
-        (78, 30, 12, 12)
+        (78, 29, 12, 13)
     );
 }

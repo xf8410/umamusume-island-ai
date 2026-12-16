@@ -25,6 +25,8 @@ pub struct IslandTrainContext {
     pub house_pj: u8,
     /// 是否存在屋外友情（发展 Pt +20 的条件）。
     pub outdoor_friendship: bool,
+    /// 「友情设施」数：至少有一张友情资格卡站位的屋外设施数（type104 岛训全属性加成的档位）。
+    pub friend_facilities: u8,
 }
 
 /// 岛训练中支援卡按站位折算后的聚合加成。
@@ -179,7 +181,10 @@ pub fn island_train_gain_with_mods(
     let multi_flash_bps = data::multi_flash_bonus_bps(flash_count);
     let mut percents = [0u32; 6];
     for (i, pct) in percents.iter_mut().enumerate() {
-        let mut v = house_effect_bps.saturating_add(multi_flash_bps);
+        let type104 = data::sea_house_type104_bps(house_level, ctx.friend_facilities);
+        let mut v = house_effect_bps
+            .saturating_add(multi_flash_bps)
+            .saturating_add(type104);
         for (idx, f) in facilities.iter().take(5).enumerate() {
             if f.level == 0 {
                 continue;

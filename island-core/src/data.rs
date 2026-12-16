@@ -288,6 +288,25 @@ pub fn sea_house_effect(level: u8) -> IslandResult<SeaHouseEffect> {
     Ok(e)
 }
 
+/// 海之家 type104 岛训全属性加成（万分比）。
+///
+/// master `single_mode_11_facility_effect`：海之家（facility 106）Lv1..3 均有
+/// `type=104, condition=0, target=友情设施数`，值为 25/65/70/75/80%
+/// （2/3/4/5/6 个友情设施）。该加成与海之家 type2 全属性、闪彩加成相加。
+pub fn sea_house_type104_bps(level: u8, friend_facilities: u8) -> u32 {
+    if level == 0 {
+        return 0;
+    }
+    match friend_facilities {
+        2 => 2_500,
+        3 => 6_500,
+        4 => 7_000,
+        5 => 7_500,
+        6 => 8_000,
+        _ => 0,
+    }
+}
+
 /// 海之家多设施同时闪彩加成（万分比）。`count` 为闪彩设施数。
 pub fn multi_flash_bonus_bps(count: usize) -> u32 {
     match count {
@@ -1015,6 +1034,17 @@ mod tests {
         assert_eq!(thresholds(0, 0).unwrap(), (100, 300));
         assert_eq!(thresholds(4, 2).unwrap(), (400, 800));
         assert_eq!(great_threshold(1, 1).unwrap(), 400);
+    }
+
+    #[test]
+    fn sea_house_type104_spec() {
+        assert_eq!(sea_house_type104_bps(0, 5), 0);
+        assert_eq!(sea_house_type104_bps(2, 1), 0);
+        assert_eq!(sea_house_type104_bps(2, 2), 2_500);
+        assert_eq!(sea_house_type104_bps(2, 3), 6_500);
+        assert_eq!(sea_house_type104_bps(3, 4), 7_000);
+        assert_eq!(sea_house_type104_bps(3, 5), 7_500);
+        assert_eq!(sea_house_type104_bps(3, 6), 8_000);
     }
 
     #[test]

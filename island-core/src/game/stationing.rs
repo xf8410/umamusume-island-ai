@@ -153,6 +153,7 @@ pub fn build_stationing_plan(
         }
     }
     ctx.outdoor_friendship = ctx.outdoor_flash.iter().any(|&b| b);
+    ctx.friend_facilities = ctx.outdoor_flash.iter().filter(|&&b| b).count() as u8;
 
     // 4) 参与卡的平值贡献合计。
     let mut card_bonus = [0i32; 6];
