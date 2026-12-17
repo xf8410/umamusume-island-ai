@@ -75,14 +75,14 @@ const DIMS: [Dim; 15] = [
         set: |w, v| w.optional_race_value = v,
     },
     Dim {
-        lo: -200.0,
+        lo: -1200.0,
         hi: 600.0,
         get: |w| w.island_bonus,
         set: |w, v| w.island_bonus = v,
     },
     Dim {
         lo: 0.0,
-        hi: 600.0,
+        hi: 1200.0,
         get: |w| w.ticket_waste_value,
         set: |w, v| w.ticket_waste_value = v,
     },
@@ -100,7 +100,7 @@ const DIMS: [Dim; 15] = [
     },
     Dim {
         lo: 0.0,
-        hi: 40.0,
+        hi: 160.0,
         get: |w| w.hint_level_value,
         set: |w, v| w.hint_level_value = v,
     },
@@ -129,6 +129,15 @@ fn arg_u64(args: &[String], name: &str, default: u64) -> u64 {
     flag(args, name)
         .and_then(|s| s.parse().ok())
         .unwrap_or(default)
+}
+
+/// 解析 `--start`：`default` / `recommended` / `key=value,...`（默认 default）。
+fn start_weights(args: &[String]) -> Result<ScoreWeights, Box<dyn std::error::Error>> {
+    match flag(args, "--start").as_deref() {
+        None | Some("default") => Ok(ScoreWeights::default()),
+        Some("recommended") => Ok(ScoreWeights::RECOMMENDED),
+        Some(s) => ScoreWeights::parse(s).map_err(|e| e.into()),
+    }
 }
 
 fn weights_from_vec(v: &[f64]) -> ScoreWeights {
@@ -195,13 +204,20 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let base_train = scores_of(&run_many(cfg, &ScorePolicy::new(default_w), &train_seeds)?);
     let base_fit = mean(&base_train);
     println!("默认权重训练集均值: {:.2}", base_fit);
+    let start_w = start_weights(args)?;
+    let start_fit = if start_w == default_w {
+        base_fit
+    } else {
+        mean(&eval_weights(cfg, start_w, &train_seeds)?)
+    };
+    println!("搜索起点训练集均值: {:.2}", start_fit);
 
     let mut rng = Rng::new(train_master ^ 0xC0FF_EE00_1234_5678);
     let d = DIMS.len();
-    let mut mean_v: Vec<f64> = DIMS.iter().map(|x| (x.get)(&default_w)).collect();
+    let mut mean_v: Vec<f64> = DIMS.iter().map(|x| (x.get)(&start_w)).collect();
     let mut std_v: Vec<f64> = DIMS.iter().map(|x| (x.hi - x.lo) / 4.0).collect();
-    let mut best_w = default_w;
-    let mut best_fit = base_fit;
+    let mut best_w = start_w;
+    let mut best_fit = start_fit;
 
     for iter in 1..=iters {
         let mut evaluated: Vec<(f64, Vec<f64>)> = Vec::with_capacity(pop);

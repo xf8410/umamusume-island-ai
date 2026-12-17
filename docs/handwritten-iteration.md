@@ -35,7 +35,7 @@
   CI 增加 gate 步骤。详见 [golden_baselines.md](golden_baselines.md)。
 - **GA 权重**（推荐）：
 ```
-skill_pt_value=2.2662,bond_value=62.6677,failure_penalty=1.0108,devpt_value=0.9822,island_bond_value=61.9420,rest_vital_value=31.2692,rest_target_vital=62.1075,tucker_value=305.8348,optional_race_value=74.1536,island_bonus=-166.1870
+skill_pt_value=2.0946,bond_value=63.0502,failure_penalty=0.9282,devpt_value=1.3652,island_bond_value=78.8849,rest_vital_value=37.2587,rest_target_vital=70.4928,tucker_value=363.8655,optional_race_value=116.6130,island_bonus=-577.4033,ticket_waste_value=945.6226,threshold_ticket_value=12.6849,eval_cliff_value=2.4496,hint_level_value=126.5577,tucker_combo_value=14.9759
 ```
 
 ## 3. 分数是否封顶
@@ -44,10 +44,10 @@ skill_pt_value=2.2662,bond_value=62.6677,failure_penalty=1.0108,devpt_value=0.98
 
 | 口径 | 数值 | 说明 |
 | :--- | ---: | --- |
-| score 默认（seed 42 × 1000） | 45,014.5 | 默认权重 |
-| score 推荐（GA，同批） | **47,801.1** | 10 维权重平台约 47.8k |
-| rollout 默认（seed 42 × 200） | 50,692.3 | 1-ply 确定性 Rollout |
-| rollout 推荐（GA，同批） | **52,317.9** | 当前主仓最好稳定成绩 |
+| score 默认（seed 42 × 1000） | 44,328.4 | 默认权重 |
+| score 推荐（15 维 CEM，同批） | **47,859.9** | 新增 5 项机制特征权重已调参 |
+| rollout 默认（seed 42 × 200） | 49,760.1 | 1-ply 确定性 Rollout |
+| rollout 推荐（15 维 CEM，同批） | **51,165.8** | 当前主仓最好稳定成绩 |
 | 满五维属性分（上限 1850/1700/1700/1600/1300） | **43,151** | 当前单局属性分约 37.7k，仍有约 5.4k 差距 |
 | US 评价等级下界 | **63,400** | 实机顶分段位 |
 

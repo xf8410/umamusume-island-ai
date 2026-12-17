@@ -106,27 +106,25 @@ impl Default for ScoreWeights {
 }
 
 impl ScoreWeights {
-    /// GA 调参定稿的推荐权重：在 4 个独立种子上相对 CEM 的 W2 再 +75~92 分
-    /// （score，配对 z≈4），rollout 持平或略升；相对默认权重约 +2.7k（score）。
-    ///
-    /// 后 5 项为无人岛剧本机制特征（券时机 / 阈值悬崖 / Hint / 塔克次日连携）的
-    /// 初始权重，沿用默认档；它们把原先静态常数的 ScorePolicy 扩展为规则感知估值。
+    /// 15 维 CEM 四轮 warm-start 定稿的推荐权重：后 5 项机制特征（券覆盖时机 /
+    /// 跨阈值券 / 评价会悬崖 / Hint / 塔克次日连携）全部参与调参，相对默认权重
+    /// score 约 +3.5k、rollout 约 +1.5k，并在 4 个独立种子上配对复核（z≈6）。
     pub const RECOMMENDED: ScoreWeights = ScoreWeights {
-        skill_pt_value: 2.2662,
-        bond_value: 62.6677,
-        failure_penalty: 1.0108,
-        devpt_value: 0.9822,
-        island_bond_value: 61.9420,
-        rest_vital_value: 31.2692,
-        rest_target_vital: 62.1075,
-        tucker_value: 305.8348,
-        optional_race_value: 74.1536,
-        island_bonus: -166.1870,
-        ticket_waste_value: 300.0,
-        threshold_ticket_value: 60.0,
-        eval_cliff_value: 100.0,
-        hint_level_value: 56.0,
-        tucker_combo_value: 20.0,
+        skill_pt_value: 2.0946,
+        bond_value: 63.0502,
+        failure_penalty: 0.9282,
+        devpt_value: 1.3652,
+        island_bond_value: 78.8849,
+        rest_vital_value: 37.2587,
+        rest_target_vital: 70.4928,
+        tucker_value: 363.8655,
+        optional_race_value: 116.6130,
+        island_bonus: -577.4033,
+        ticket_waste_value: 945.6226,
+        threshold_ticket_value: 12.6849,
+        eval_cliff_value: 2.4496,
+        hint_level_value: 126.5577,
+        tucker_combo_value: 14.9759,
     };
 
     /// 解析 `key=value,...` 形式的权重覆盖；未列出的项保持默认值。

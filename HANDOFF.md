@@ -5,8 +5,11 @@
 - 仓库：`xf8410/umamusume-island-ai`（实验仓 `umamusume-island-ai-exp` 同步）
 - 最近提交：`e46d703 feat: 建设方案可配置 + GA 调参 + 分数硬守门` 之后的海之家/卡组修正见最新提交
 - CI：fmt / clippy / doc / release test / `island-tools gate` 全绿
-- 当前稳定成绩（seed 42，默认配置）：score 默认 **44,328.4** / 推荐 **46,970.7**（1000 局）；
-  rollout 默认 **49,760.1** / 推荐 **50,553.5**（200 局）；黄金快照 score 42,747 / rollout 49,786
+- 当前稳定成绩（seed 42，默认配置）：score 默认 **44,328.4** / 推荐 **47,859.9**（1000 局）；
+  rollout 默认 **49,760.1** / 推荐 **51,165.8**（200 局）；黄金快照 score 42,747 / rollout 50,174
+- 15 维 CEM 四轮 warm-start 已定稿：推荐权重新增 5 项机制特征权重全部参与调参，
+  相对上一版推荐权重 score **+889.2**（seed 42 × 1000）、rollout **+612.3**（seed 42 × 200）；
+  4 组独立种子配对复核每轮提升均显著（V4 相对 V3 score +99~113，rollout +37~90）。
 - 修复海之家加成双算：删除与 type104 数值表完全相同的旧 `multi_flash_bonus_bps`，
   仅保留受海之家等级门控的 `sea_house_type104_bps`（2/3/4/5/6 → 25/65/70/75/80% 只计一次）。
 - 修复策略「偷看答案」：`ScorePolicy::island_value` 不再读取 `config.seed` 预知海之家
@@ -56,8 +59,8 @@
 
 ```bash
 cargo build --release --offline
-# 推荐权重（GA）
-W="skill_pt_value=2.2662,bond_value=62.6677,failure_penalty=1.0108,devpt_value=0.9822,island_bond_value=61.9420,rest_vital_value=31.2692,rest_target_vital=62.1075,tucker_value=305.8348,optional_race_value=74.1536,island_bonus=-166.1870"
+# 推荐权重（15 维 CEM V4）
+W="skill_pt_value=2.0946,bond_value=63.0502,failure_penalty=0.9282,devpt_value=1.3652,island_bond_value=78.8849,rest_vital_value=37.2587,rest_target_vital=70.4928,tucker_value=363.8655,optional_race_value=116.6130,island_bonus=-577.4033,ticket_waste_value=945.6226,threshold_ticket_value=12.6849,eval_cliff_value=2.4496,hint_level_value=126.5577,tucker_combo_value=14.9759"
 cargo run --release --offline --bin island -- batch --policy score --games 1000 --seed 42 --weights "$W"
 cargo run --release --offline --bin island -- batch --policy rollout --games 200 --seed 42 --weights "$W"
 # 5 速度卡组复核
@@ -67,10 +70,18 @@ cargo run --release --offline --bin island -- batch --policy score --games 1000 
 cargo run --release --offline -p island-tools --bin island-tools -- gate
 ```
 
+## 推荐权重（15 维 CEM V4）
+
+```
+skill_pt_value=2.0946,bond_value=63.0502,failure_penalty=0.9282,devpt_value=1.3652,island_bond_value=78.8849,rest_vital_value=37.2587,rest_target_vital=70.4928,tucker_value=363.8655,optional_race_value=116.6130,island_bonus=-577.4033,ticket_waste_value=945.6226,threshold_ticket_value=12.6849,eval_cliff_value=2.4496,hint_level_value=126.5577,tucker_combo_value=14.9759
+```
+
+调参：`island-tools cem --games 2000 --iters 20 --pop 24 --elite 6 --seed <2000001/2100001/2200001/2300001> --start recommended --val-games 2000 --rollout-games 200`
+（四轮 warm-start，边界逐步放宽 `island_bonus -1200..600`、`ticket_waste 0..1200`、`hint_level 0..160`）。
+
 ## 待办（按优先级）
 
-1. 用 GA/CEM 对新增 5 个机制特征权重（`ticket_waste_value` / `threshold_ticket_value` /
-   `eval_cliff_value` / `hint_level_value` / `tucker_combo_value`）做完整调参。
-2. 进一步优化 Race rollout 吞吐（当前默认 init=64、max=256 在 2 核约数秒/局）。
-3. 2-ply/beam/MCTS 与多卡组/继承配置验证。
+1. Race rollout 吞吐优化（当前默认 init=64、max=256 约 0.3s/局，128 搜索前旧值约 0.1s/局）。
+2. 2-ply/beam/MCTS 与多卡组/继承配置验证。
+3. 继续机制补全：合宿细节、支援固有 104/111、技能升级/进化、初始 Hint。
 4. 若实机确认 5 速度卡组更强，按具体卡面/训练员重测并更新默认编成。

@@ -174,6 +174,25 @@ GA（W4）相对 CEM 的 W2，在 4 个独立种子上同种子配对（各 5000
 更新为 GA 权重。相对默认权重：score +2,720.9（seed 42 × 1000）、rollout +1,297.6
 （seed 42 × 200）。
 
+### 5.4 15 维机制特征 CEM 四轮 warm-start（2026-12-17）
+
+用户修复机制后，`ScoreWeights` 扩展为 15 维（新增 `ticket_waste_value` /
+`threshold_ticket_value` / `eval_cliff_value` / `hint_level_value` / `tucker_combo_value`）。
+以旧推荐权重为起点、四轮 warm-start（`--start recommended`，训练 seed
+2000001/2100001/2200001/2300001，各 2000 局，20 代 24 种群），逐步放宽边界
+（island_bonus -1200..600、ticket_waste 0..1200、hint_level 0..160）：
+
+| 轮次 | 相对上一轮 score（4 种子配对均值） | rollout（seed 42/777） |
+| :--- | ---: | ---: |
+| V1 vs 旧推荐 | +208 | — |
+| V2 vs V1 | +269 | — |
+| V3 vs V2 | +340 | +306 ~ +324 |
+| V4 vs V3 | +104 | +37 ~ +90 |
+
+最终 V4（`ScoreWeights::RECOMMENDED`）：score 默认 44,328.4 → **47,859.9**（seed 42 × 1000），
+rollout 默认 49,760.1 → **51,165.8**（seed 42 × 200）；验证 seed 777 2000 局
+47,911.0、seed 20260000 2000 局 47,896.7。权重字符串见 HANDOFF.md 或 `ScoreWeights::RECOMMENDED`。
+
 ## 6. 复现
 
 ```bash
